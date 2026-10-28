@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStoreId(storeId) {
+      return storeId in ['botafogo', 'boulevard', 'americas', 'urca'];
+    }
+
+    function isValidStatus(status) {
+      return status in ['a_pagar', 'pago', 'vencido'];
+    }
+
+    function isValidInvoice(data) {
+      return data.storeId is string && isValidStoreId(data.storeId)
+        && data.invoiceCode is string && data.invoiceCode.size() > 0 && data.invoiceCode.size() <= 60
+        && data.supplierName is string && data.supplierName.size() > 0 && data.supplierName.size() <= 120
+        && data.entryDate is string && data.entryDate.size() == 10
+        && data.dueDate is string && data.dueDate.size() == 10
+        && (data.amount is number || data.amount is int || data.amount is float) && data.amount >= 0
+        && data.barcode is string && data.barcode.size() > 0 && data.barcode.size() <= 100
+        && data.status is string && isValidStatus(data.status)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 30));
+    }
+
+    function isValidMonthlySales(data) {
+      return data.storeId is string && isValidStoreId(data.storeId)
+        && data.month is string && data.month.size() == 7
+        && (data.storeSales is number || data.storeSales is int || data.storeSales is float) && data.storeSales >= 0
+        && (data.ifoodSales is number || data.ifoodSales is int || data.ifoodSales is float) && data.ifoodSales >= 0
+        && data.ownerId is string && data.ownerId == request.auth.uid;
+    }
+
+    function isValidStoreSetting(data) {
+      return data.storeId is string && isValidStoreId(data.storeId)
+        && (data.cmvTarget is number || data.cmvTarget is int || data.cmvTarget is float) && data.cmvTarget >= 0 && data.cmvTarget <= 100
+        && (data.cmvWarningThreshold is number || data.cmvWarningThreshold is int || data.cmvWarningThreshold is float) && data.cmvWarningThreshold >= 0
+        && data.ownerId is string && data.ownerId == request.auth.uid;
+    }
+
+    // Test connection endpoint
+    match /test/connection {
+      allow read: if true;
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isSignedIn() && isValidId(invoiceId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(invoiceId) && existing().ownerId == request.auth.uid;
+      
+      allow create: if isSignedIn()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == existing().ownerId
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /monthly_sales/{saleId} {
+      allow get: if isSignedIn() && isValidId(saleId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(saleId) && existing().ownerId == request.auth.uid;
+      
+      allow create: if isSignedIn()
+        && isValidId(saleId)
+        && isValidMonthlySales(incoming())
+        && incoming().ownerId == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && isValidId(saleId)
+        && isValidMonthlySales(incoming())
+        && incoming().ownerId == existing().ownerId
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /store_settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(settingId) && existing().ownerId == request.auth.uid;
+      
+      allow create: if isSignedIn()
+        && isValidId(settingId)
+        && isValidStoreSetting(incoming())
+        && incoming().ownerId == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && isValidId(settingId)
+        && isValidStoreSetting(incoming())
+        && incoming().ownerId == existing().ownerId
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

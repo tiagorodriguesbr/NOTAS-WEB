@@ -1,0 +1,855 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  FileSpreadsheet,
+  Plus,
+  QrCode,
+  Download,
+  Building2,
+  Calendar,
+  LogOut,
+  LogIn,
+  CheckCircle2,
+  Cloud,
+  Sparkles,
+  RefreshCw,
+  AlertTriangle,
+  FileDown,
+  Upload,
+  ChevronDown,
+} from 'lucide-react';
+import {
+  auth,
+  db,
+  googleProvider,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged,
+  testConnection,
+  handleFirestoreError,
+  OperationType,
+  User,
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  updateDoc,
+  onSnapshot,
+  query,
+  where,
+} from './services/firebase';
+import {
+  Invoice,
+  StoreId,
+  STORES,
+  InvoiceStatus,
+  MonthFilterMode,
+  MonthlySales,
+  StoreCmvTarget,
+  DEFAULT_STORE_TARGETS,
+} from './types';
+import { ExcelTopCards } from './components/ExcelTopCards';
+import { CmvPanel } from './components/CmvPanel';
+import { ExcelSpreadsheet } from './components/ExcelSpreadsheet';
+import { InvoiceModal } from './components/InvoiceModal';
+import { BarcodeScannerModal } from './components/BarcodeScannerModal';
+import { ExcelImportModal } from './components/ExcelImportModal';
+import { generateInvoiceReportPDF, exportToCSV } from './utils/pdfExport';
+import { INITIAL_SAMPLE_INVOICES } from './utils/sampleData';
+import { getCurrentYearMonth, getEffectiveStatus } from './utils/formatters';
+import { normalizeBarcode, checkDuplicateBarcode } from './utils/barcode';
+
+export default function App() {
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [firebaseConnected, setFirebaseConnected] = useState<boolean | null>(null);
+
+  // Invoices state
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [isLoadingInvoices, setIsLoadingInvoices] = useState(true);
+
+  // Monthly Sales state: key = `${storeId}_${month}`
+  const [salesMap, setSalesMap] = useState<Record<string, { storeSales: number; ifoodSales: number }>>({});
+
+  // Store CMV Targets state (customizable per store)
+  const [storeTargets, setStoreTargets] = useState<Record<StoreId, StoreCmvTarget>>(DEFAULT_STORE_TARGETS);
+
+  // Filters state (two-way bound across header, top switcher, and Excel tabs)
+  const [currentStoreId, setCurrentStoreId] = useState<StoreId | 'all'>('botafogo');
+  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentYearMonth());
+  const [monthFilterMode, setMonthFilterMode] = useState<MonthFilterMode>('entry');
+  const [statusFilter, setStatusFilter] = useState<InvoiceStatus | 'all'>('all');
+
+  // Modal states
+  const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
+  const [invoiceToEdit, setInvoiceToEdit] = useState<Invoice | null>(null);
+  const [isScannerModalOpen, setIsScannerModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [scannedCodeBuffer, setScannedCodeBuffer] = useState<{
+    code: string;
+    extra?: { detectedInvoiceCode?: string; detectedAmount?: number; detectedDueDate?: string };
+  } | null>(null);
+
+  // Helper to remove any undefined fields before sending to Firestore
+  const sanitizePayload = <T extends Record<string, unknown>>(data: T): Record<string, unknown> => {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(data)) {
+      if (value !== undefined && value !== null) {
+        cleaned[key] = value;
+      }
+    }
+    return cleaned;
+  };
+
+  const LOCAL_STORAGE_INVOICES_KEY = 'planilha_fiscal_local_invoices_v1';
+  const LOCAL_STORAGE_SALES_KEY = 'planilha_fiscal_monthly_sales_v1';
+  const LOCAL_STORAGE_TARGETS_KEY = 'planilha_fiscal_store_targets_v1';
+
+  // 1. Firebase Auth listener & initial local storage recovery
+  useEffect(() => {
+    testConnection().then((connected) => setFirebaseConnected(connected));
+
+    // Load initial local invoices, sales, and store targets from localStorage
+    try {
+      const storedInvoices = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
+      if (storedInvoices) {
+        const parsed = JSON.parse(storedInvoices);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setInvoices(parsed);
+          setIsLoadingInvoices(false);
+        }
+      }
+      const storedSales = localStorage.getItem(LOCAL_STORAGE_SALES_KEY);
+      if (storedSales) {
+        const parsedSales = JSON.parse(storedSales);
+        if (parsedSales && typeof parsedSales === 'object') {
+          setSalesMap(parsedSales);
+        }
+      }
+      const storedTargets = localStorage.getItem(LOCAL_STORAGE_TARGETS_KEY);
+      if (storedTargets) {
+        const parsedTargets = JSON.parse(storedTargets);
+        if (parsedTargets && typeof parsedTargets === 'object') {
+          setStoreTargets((prev) => ({ ...prev, ...parsedTargets }));
+        }
+      }
+    } catch {
+      // Ignore JSON parse errors
+    }
+
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setCurrentUser(user);
+      setAuthLoading(false);
+
+      if (user) {
+        // Sync any pending local invoices into Firestore!
+        try {
+          const storedInvoices = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
+          if (storedInvoices) {
+            const localInvoices: Invoice[] = JSON.parse(storedInvoices);
+            if (Array.isArray(localInvoices) && localInvoices.length > 0) {
+              for (const locInv of localInvoices) {
+                if (locInv.id.startsWith('local_')) {
+                  const { id: _ignore, ...toSave } = locInv;
+                  const newDocRef = doc(collection(db, 'invoices'));
+                  await setDoc(newDocRef, sanitizePayload({
+                    ...toSave,
+                    ownerId: user.uid,
+                    createdAt: locInv.createdAt || new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  }));
+                }
+              }
+              localStorage.removeItem(LOCAL_STORAGE_INVOICES_KEY);
+            }
+          }
+        } catch (e) {
+          console.warn('Syncing local invoices to Firestore:', e);
+        }
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Real-time Firestore sync for invoices
+  useEffect(() => {
+    if (!currentUser) {
+      setIsLoadingInvoices(false);
+      return;
+    }
+
+    setIsLoadingInvoices(true);
+    const path = 'invoices';
+    const q = query(collection(db, path), where('ownerId', '==', currentUser.uid));
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const list: Invoice[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({
+            id: docSnap.id,
+            ...(docSnap.data() as Omit<Invoice, 'id'>),
+          });
+        });
+        setInvoices(list);
+        setIsLoadingInvoices(false);
+      },
+      (error) => {
+        setIsLoadingInvoices(false);
+        console.error('Firestore onSnapshot error:', error);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [currentUser]);
+
+  // 3. Real-time Firestore sync for monthly sales
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const path = 'monthly_sales';
+    const q = query(collection(db, path), where('ownerId', '==', currentUser.uid));
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const map: Record<string, { storeSales: number; ifoodSales: number }> = {};
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          const key = `${data.storeId}_${data.month}`;
+          map[key] = {
+            storeSales: Number(data.storeSales) || 0,
+            ifoodSales: Number(data.ifoodSales) || 0,
+          };
+        });
+        setSalesMap((prev) => ({ ...prev, ...map }));
+      },
+      (error) => {
+        console.warn('Monthly sales onSnapshot:', error);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [currentUser]);
+
+  // 4. Real-time Firestore sync for customizable store targets
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const path = 'store_settings';
+    const q = query(collection(db, path), where('ownerId', '==', currentUser.uid));
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const map: Partial<Record<StoreId, StoreCmvTarget>> = {};
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (data.storeId) {
+            map[data.storeId as StoreId] = {
+              storeId: data.storeId as StoreId,
+              cmvTarget: Number(data.cmvTarget) || 28,
+              cmvWarningThreshold: Number(data.cmvWarningThreshold) || 33,
+            };
+          }
+        });
+        setStoreTargets((prev) => ({ ...prev, ...map }));
+      },
+      (error) => {
+        console.warn('Store targets onSnapshot:', error);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [currentUser]);
+
+  // Available months collected from invoices + current month
+  const availableMonths = useMemo(() => {
+    const monthsSet = new Set<string>();
+    monthsSet.add(getCurrentYearMonth());
+
+    invoices.forEach((inv) => {
+      if (inv.entryDate && inv.entryDate.length >= 7) {
+        monthsSet.add(inv.entryDate.slice(0, 7));
+      }
+      if (inv.dueDate && inv.dueDate.length >= 7) {
+        monthsSet.add(inv.dueDate.slice(0, 7));
+      }
+    });
+
+    const [currY, currM] = getCurrentYearMonth().split('-').map(Number);
+    const prev = new Date(currY, currM - 2, 1);
+    monthsSet.add(`${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`);
+    const next = new Date(currY, currM, 1);
+    monthsSet.add(`${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`);
+
+    return Array.from(monthsSet).sort().reverse();
+  }, [invoices]);
+
+  // Invoices filtered by active store
+  const storeInvoices = useMemo(() => {
+    if (currentStoreId === 'all') return invoices;
+    return invoices.filter((i) => i.storeId === currentStoreId);
+  }, [invoices, currentStoreId]);
+
+  // Computed active store sales for the selected month
+  const activeMonthSales = useMemo(() => {
+    if (currentStoreId === 'all') {
+      let totalStore = 0;
+      let totalIfood = 0;
+      STORES.forEach((s) => {
+        const k = `${s.id}_${selectedMonth}`;
+        if (salesMap[k]) {
+          totalStore += salesMap[k].storeSales || 0;
+          totalIfood += salesMap[k].ifoodSales || 0;
+        }
+      });
+      return { storeSales: totalStore, ifoodSales: totalIfood };
+    }
+    const key = `${currentStoreId}_${selectedMonth}`;
+    return salesMap[key] || { storeSales: 0, ifoodSales: 0 };
+  }, [currentStoreId, selectedMonth, salesMap]);
+
+  // Handle updating sales from CMV Panel
+  const handleUpdateSales = async (storeSales: number, ifoodSales: number) => {
+    const targetStore = currentStoreId === 'all' ? 'botafogo' : currentStoreId;
+    const key = `${targetStore}_${selectedMonth}`;
+
+    setSalesMap((prev) => {
+      const updated = {
+        ...prev,
+        [key]: { storeSales, ifoodSales },
+      };
+      try {
+        localStorage.setItem(LOCAL_STORAGE_SALES_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+
+    if (currentUser) {
+      try {
+        const saleId = `${targetStore}_${selectedMonth}`;
+        const docRef = doc(db, 'monthly_sales', saleId);
+        await setDoc(docRef, sanitizePayload({
+          storeId: targetStore,
+          month: selectedMonth,
+          storeSales,
+          ifoodSales,
+          ownerId: currentUser.uid,
+          updatedAt: new Date().toISOString(),
+        }));
+      } catch (err) {
+        console.warn('Failed to save monthly sales:', err);
+      }
+    }
+  };
+
+  // Atomically save all store custom CMV targets (updates state, localStorage, and Firestore)
+  const handleSaveAllStoreTargets = async (newTargets: Record<StoreId, StoreCmvTarget>) => {
+    setStoreTargets(newTargets);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_TARGETS_KEY, JSON.stringify(newTargets));
+    } catch {
+      // ignore
+    }
+
+    if (currentUser) {
+      for (const [storeKey, targetObj] of Object.entries(newTargets)) {
+        try {
+          const docRef = doc(db, 'store_settings', storeKey);
+          await setDoc(docRef, sanitizePayload({
+            storeId: storeKey,
+            cmvTarget: targetObj.cmvTarget,
+            cmvWarningThreshold: targetObj.cmvWarningThreshold,
+            ownerId: currentUser.uid,
+            updatedAt: new Date().toISOString(),
+          }));
+        } catch (err) {
+          console.warn('Failed to save store setting to Firestore:', err);
+        }
+      }
+    }
+  };
+
+  // Google Login / Sign out
+  const handleGoogleSignIn = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err: unknown) {
+      console.error('Google sign in error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(`Não foi possível entrar com o Google: ${msg}`);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+    } catch (err) {
+      console.error('Sign out error:', err);
+    }
+  };
+
+  // Seed initial sample data if requested
+  const handleSeedSampleData = async () => {
+    try {
+      if (currentUser) {
+        for (const sample of INITIAL_SAMPLE_INVOICES) {
+          const newDocRef = doc(collection(db, 'invoices'));
+          await setDoc(newDocRef, sanitizePayload({
+            ...sample,
+            ownerId: currentUser.uid,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }));
+        }
+      } else {
+        const seeded: Invoice[] = INITIAL_SAMPLE_INVOICES.map((sample, idx) => ({
+          ...sample,
+          id: `local_sample_${Date.now()}_${idx}`,
+          ownerId: 'local_user',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }));
+        const combined = [...seeded, ...invoices];
+        setInvoices(combined);
+        localStorage.setItem(LOCAL_STORAGE_INVOICES_KEY, JSON.stringify(combined));
+      }
+      alert('13 Notas fiscais demonstrativas carregadas com sucesso para as 4 lojas!');
+    } catch (err) {
+      console.error('Erro ao carregar dados:', err);
+      alert('Não foi possível carregar os dados de exemplo.');
+    }
+  };
+
+  // Create or Update Single Invoice
+  const handleSaveInvoice = async (
+    invoiceData: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+    existingId?: string
+  ) => {
+    const payload = sanitizePayload({
+      ...invoiceData,
+      updatedAt: new Date().toISOString(),
+    });
+
+    if (currentUser) {
+      try {
+        if (existingId && !existingId.startsWith('local_')) {
+          const docRef = doc(db, 'invoices', existingId);
+          await updateDoc(docRef, sanitizePayload({
+            ...payload,
+            ownerId: currentUser.uid,
+          }));
+        } else {
+          const newDocRef = doc(collection(db, 'invoices'));
+          await setDoc(newDocRef, sanitizePayload({
+            ...payload,
+            ownerId: currentUser.uid,
+            createdAt: new Date().toISOString(),
+          }));
+        }
+      } catch (err: unknown) {
+        console.error('Firestore save error:', err);
+        handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, 'invoices');
+      }
+    } else {
+      let updatedList: Invoice[];
+      if (existingId) {
+        updatedList = invoices.map((inv) =>
+          inv.id === existingId
+            ? {
+                ...inv,
+                ...payload,
+                updatedAt: new Date().toISOString(),
+              }
+            : inv
+        );
+      } else {
+        const newLocalInv: Invoice = {
+          id: `local_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+          ...(invoiceData as any),
+          ownerId: 'local_user',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        updatedList = [newLocalInv, ...invoices];
+      }
+      setInvoices(updatedList);
+      localStorage.setItem(LOCAL_STORAGE_INVOICES_KEY, JSON.stringify(updatedList));
+    }
+  };
+
+  // Bulk Import Invoices
+  const handleBulkImportInvoices = async (
+    invoicesToImport: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>[]
+  ) => {
+    if (currentUser) {
+      for (const inv of invoicesToImport) {
+        const newDocRef = doc(collection(db, 'invoices'));
+        await setDoc(newDocRef, sanitizePayload({
+          ...inv,
+          ownerId: currentUser.uid,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }));
+      }
+    } else {
+      const newItems: Invoice[] = invoicesToImport.map((inv, idx) => ({
+        ...inv,
+        id: `local_imp_${Date.now()}_${idx}`,
+        ownerId: 'local_user',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }));
+      const updated = [...newItems, ...invoices];
+      setInvoices(updated);
+      localStorage.setItem(LOCAL_STORAGE_INVOICES_KEY, JSON.stringify(updated));
+    }
+  };
+
+  // Inline Cell Update
+  const handleInlineUpdate = async (id: string, updates: Partial<Invoice>) => {
+    const sanitizedUpdates = sanitizePayload({
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    });
+
+    if (currentUser && !id.startsWith('local_')) {
+      try {
+        const docRef = doc(db, 'invoices', id);
+        await updateDoc(docRef, sanitizedUpdates);
+      } catch (err) {
+        console.error('Inline update error:', err);
+        handleFirestoreError(err, OperationType.UPDATE, `invoices/${id}`);
+      }
+    } else {
+      const updatedList = invoices.map((inv) =>
+        inv.id === id ? { ...inv, ...sanitizedUpdates } : inv
+      );
+      setInvoices(updatedList);
+      localStorage.setItem(LOCAL_STORAGE_INVOICES_KEY, JSON.stringify(updatedList));
+    }
+  };
+
+  // Delete Invoice
+  const handleDeleteInvoice = async (id: string) => {
+    if (currentUser && !id.startsWith('local_')) {
+      try {
+        const docRef = doc(db, 'invoices', id);
+        await deleteDoc(docRef);
+      } catch (err) {
+        console.error('Delete error:', err);
+        handleFirestoreError(err, OperationType.DELETE, `invoices/${id}`);
+      }
+    } else {
+      const updatedList = invoices.filter((inv) => inv.id !== id);
+      setInvoices(updatedList);
+      localStorage.setItem(LOCAL_STORAGE_INVOICES_KEY, JSON.stringify(updatedList));
+    }
+  };
+
+  // Barcode captured from scanner
+  const handleBarcodeCaptured = (
+    barcode: string,
+    extraData?: { detectedInvoiceCode?: string; detectedAmount?: number; detectedDueDate?: string }
+  ) => {
+    setScannedCodeBuffer({
+      code: barcode,
+      extra: extraData,
+    });
+    setInvoiceToEdit(null);
+    setIsInvoiceModalOpen(true);
+  };
+
+  // Export PDF Handler
+  const handleExportPDF = () => {
+    const filteredForMonth = storeInvoices.filter((inv) => {
+      const targetDate = monthFilterMode === 'entry' ? inv.entryDate : inv.dueDate;
+      return targetDate && targetDate.startsWith(selectedMonth);
+    });
+
+    if (filteredForMonth.length === 0) {
+      alert('Não há notas fiscais cadastradas para o mês e critérios selecionados.');
+      return;
+    }
+
+    generateInvoiceReportPDF({
+      invoices: filteredForMonth,
+      storeId: currentStoreId,
+      selectedMonth,
+      monthFilterMode,
+      userEmail: currentUser?.email || 'Usuário Local',
+      storeSales: activeMonthSales.storeSales,
+      ifoodSales: activeMonthSales.ifoodSales,
+    });
+  };
+
+  // Export CSV Handler
+  const handleExportCSV = () => {
+    exportToCSV(storeInvoices, currentStoreId, selectedMonth);
+  };
+
+  const activeStoreObj = STORES.find((s) => s.id === currentStoreId);
+
+  return (
+    <div className="min-h-screen bg-slate-100/90 text-slate-800 flex flex-col font-sans">
+      {/* 1. TOP APPLICATION NAVIGATION HEADER */}
+      <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 shadow-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-4">
+          {/* Brand & Store Selector */}
+          <div className="flex items-center gap-3">
+            <div className="bg-emerald-600 p-2 rounded-lg text-white shadow-xs">
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="font-bold text-base tracking-tight text-white leading-tight">
+                  Planilha Fiscal
+                </h1>
+                <span className="bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-semibold px-2 py-0.5 rounded border border-emerald-500/30">
+                  Multilojas & CMV
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Gestão de Notas Fiscais, CMV Operacional & CMV Financeiro
+              </p>
+            </div>
+          </div>
+
+          {/* Quick Interactive Store Selector in Header & Auth */}
+          <div className="flex items-center gap-3 flex-wrap">
+            {/* INTERACTIVE STORE SELECTOR DROPDOWN IN HEADER (FIX: USER CAN CLICK & SWITCH HERE) */}
+            <div className="flex items-center bg-slate-800 border-2 border-emerald-500/60 rounded-lg px-2.5 py-1 text-xs">
+              <Building2 className="w-4 h-4 text-emerald-400 mr-2 shrink-0" />
+              <label htmlFor="top-store-select" className="text-slate-400 mr-1.5 font-medium hidden sm:inline">
+                Loja:
+              </label>
+              <select
+                id="top-store-select"
+                value={currentStoreId}
+                onChange={(e) => setCurrentStoreId(e.target.value as StoreId | 'all')}
+                className="bg-transparent text-white font-bold text-xs focus:outline-hidden cursor-pointer pr-1"
+              >
+                <option value="botafogo" className="bg-slate-900 text-white font-semibold">Loja Botafogo</option>
+                <option value="boulevard" className="bg-slate-900 text-white font-semibold">Loja Boulevard</option>
+                <option value="americas" className="bg-slate-900 text-white font-semibold">Loja Américas</option>
+                <option value="urca" className="bg-slate-900 text-white font-semibold">Loja Urca</option>
+                <option value="all" className="bg-slate-900 text-emerald-300 font-bold">Todas as Lojas (Consolidado)</option>
+              </select>
+            </div>
+
+            {/* Firebase Status */}
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-300 bg-slate-800/80 px-2.5 py-1.5 rounded-md border border-slate-700">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  currentUser
+                    ? 'bg-emerald-400 shadow-xs shadow-emerald-400/50'
+                    : 'bg-amber-400'
+                }`}
+              ></span>
+              <span>{currentUser ? 'Firebase Sincronizado' : 'Modo Local (Offline)'}</span>
+            </div>
+
+            {/* Auth Button */}
+            {currentUser && !currentUser.isAnonymous ? (
+              <div className="flex items-center gap-2">
+                <div className="text-right hidden sm:block">
+                  <p className="text-xs font-semibold text-white leading-tight truncate max-w-[140px]">
+                    {currentUser.displayName || currentUser.email}
+                  </p>
+                  <p className="text-[10px] text-emerald-400 font-mono">Conectado</p>
+                </div>
+                <button
+                  onClick={handleSignOut}
+                  className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                  title="Sair da conta"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={handleGoogleSignIn}
+                className="flex items-center gap-1.5 bg-white text-slate-900 hover:bg-slate-100 text-xs font-bold px-3 py-1.5 rounded-lg transition-all shadow-xs cursor-pointer"
+                title="Conecte sua conta do Google para sincronizar com o Firebase"
+              >
+                <LogIn className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Entrar com Google</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* 2. DEDICATED TOP STORE SWITCHER BAR (LARGE CLICKABLE PILLS FOR INSTANT STORE SWITCHING) */}
+      <nav aria-label="Seletor de Unidades" className="bg-slate-800 border-b border-slate-700 px-4 py-2 sticky top-[57px] z-20 shadow-xs">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-bold text-slate-400 mr-2 flex items-center gap-1 uppercase tracking-wider shrink-0">
+              <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+              Alternar Loja:
+            </span>
+
+            {STORES.map((s) => {
+              const isActive = currentStoreId === s.id;
+              return (
+                <button
+                  key={s.id}
+                  onClick={() => setCurrentStoreId(s.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 shadow-xs ${
+                    isActive
+                      ? 'bg-emerald-600 text-white shadow-emerald-900/40 ring-2 ring-emerald-400/50 scale-105'
+                      : 'bg-slate-700/80 text-slate-300 hover:bg-slate-700 hover:text-white'
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : 'bg-slate-400'}`}></span>
+                  <span>{s.name}</span>
+                </button>
+              );
+            })}
+
+            <button
+              onClick={() => setCurrentStoreId('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 shadow-xs ${
+                currentStoreId === 'all'
+                  ? 'bg-emerald-600 text-white shadow-emerald-900/40 ring-2 ring-emerald-400/50 scale-105'
+                  : 'bg-slate-700/80 text-slate-300 hover:bg-slate-700 hover:text-white'
+              }`}
+            >
+              <span>Todas as Lojas (Consolidado)</span>
+            </button>
+          </div>
+
+          <div className="text-[11px] text-slate-400 hidden lg:block shrink-0">
+            Visualizando:{' '}
+            <strong className="text-emerald-300">
+              {currentStoreId === 'all' ? 'Todas as 4 Lojas' : activeStoreObj?.name}
+            </strong>
+          </div>
+        </div>
+      </nav>
+
+      {/* 3. MAIN CONTAINER */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-4">
+        {/* Helper Banner when database is empty */}
+        {!isLoadingInvoices && invoices.length === 0 && (
+          <div className="bg-linear-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-emerald-600 text-white rounded-lg">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="font-bold text-sm text-emerald-950">
+                  Bem-vindo à Planilha Fiscal das Lojas!
+                </h4>
+                <p className="text-xs text-emerald-800">
+                  Você pode importar seu Excel existente, carregar 13 notas fiscais de exemplo, ou cadastrar notas agora.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <button
+                onClick={() => setIsImportModalOpen(true)}
+                className="w-full sm:w-auto px-3.5 py-2 bg-white hover:bg-slate-50 text-emerald-900 border border-emerald-300 text-xs font-bold rounded-lg shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-700" />
+                Importar Meu Excel
+              </button>
+              <button
+                onClick={handleSeedSampleData}
+                className="w-full sm:w-auto px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Carregar 13 Notas de Exemplo
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 4. EXCEL TOP CARDS (MONTH SELECTOR, DUAL-MONTH LOGIC & INTERACTIVE CARDS) */}
+        <ExcelTopCards
+          invoices={storeInvoices}
+          selectedMonth={selectedMonth}
+          onMonthChange={setSelectedMonth}
+          monthFilterMode={monthFilterMode}
+          onFilterModeChange={setMonthFilterMode}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          availableMonths={availableMonths}
+        />
+
+        {/* 5. CMV & CMV FINANCEIRO PANEL (LOJA + IFOOD SALES + CUSTOMIZABLE STORE TARGETS) */}
+        <CmvPanel
+          invoices={storeInvoices}
+          currentStoreId={currentStoreId}
+          selectedMonth={selectedMonth}
+          storeSales={activeMonthSales.storeSales}
+          ifoodSales={activeMonthSales.ifoodSales}
+          onUpdateSales={handleUpdateSales}
+          storeTargets={storeTargets}
+          onSaveAllStoreTargets={handleSaveAllStoreTargets}
+        />
+
+        {/* 6. EXCEL SPREADSHEET (TABLE GRID, INLINE EDIT, STORE TABS, FILTERS & STATUS BAR) */}
+        <ExcelSpreadsheet
+          invoices={storeInvoices}
+          currentStoreId={currentStoreId}
+          onStoreChange={setCurrentStoreId}
+          onAddInvoice={() => {
+            setInvoiceToEdit(null);
+            setIsInvoiceModalOpen(true);
+          }}
+          onEditInvoice={(inv) => {
+            setInvoiceToEdit(inv);
+            setIsInvoiceModalOpen(true);
+          }}
+          onDeleteInvoice={handleDeleteInvoice}
+          onInlineUpdate={handleInlineUpdate}
+          onOpenScanner={() => setIsScannerModalOpen(true)}
+          onOpenImportModal={() => setIsImportModalOpen(true)}
+          onExportPDF={handleExportPDF}
+          onExportCSV={handleExportCSV}
+          statusFilter={statusFilter}
+        />
+      </main>
+
+      {/* 7. MODALS */}
+      {/* Barcode Scanner Modal (Camera or Hardware USB) */}
+      <BarcodeScannerModal
+        isOpen={isScannerModalOpen}
+        onClose={() => setIsScannerModalOpen(false)}
+        onBarcodeCaptured={handleBarcodeCaptured}
+        currentStoreId={currentStoreId === 'all' ? 'botafogo' : currentStoreId}
+        allInvoices={invoices}
+      />
+
+      {/* Invoice Add / Edit Modal */}
+      <InvoiceModal
+        isOpen={isInvoiceModalOpen}
+        onClose={() => {
+          setIsInvoiceModalOpen(false);
+          setInvoiceToEdit(null);
+        }}
+        onSave={handleSaveInvoice}
+        invoiceToEdit={invoiceToEdit}
+        defaultStoreId={currentStoreId === 'all' ? 'botafogo' : currentStoreId}
+        allInvoices={invoices}
+        onOpenBarcodeScanner={() => setIsScannerModalOpen(true)}
+        scannedCodeBuffer={scannedCodeBuffer}
+        onClearScannedBuffer={() => setScannedCodeBuffer(null)}
+      />
+
+      {/* Excel & CSV Importer Modal */}
+      <ExcelImportModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        onImport={handleBulkImportInvoices}
+        defaultStoreId={currentStoreId === 'all' ? 'botafogo' : currentStoreId}
+        existingInvoices={invoices}
+      />
+    </div>
+  );
+}

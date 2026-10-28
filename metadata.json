@@ -1,0 +1,6 @@
+{
+  "name": "Planilha Fiscal Multilojas",
+  "description": "Sistema estilo planilha Excel de controle de notas fiscais de compras de fornecedores por loja, com leitor de código de barras, alerta de duplicatas e relatórios em PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

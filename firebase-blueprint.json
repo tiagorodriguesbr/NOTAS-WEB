@@ -1,0 +1,174 @@
+{
+  "entities": {
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Supplier purchase invoice (Nota Fiscal) registered for a store.",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "enum": ["botafogo", "boulevard", "americas", "urca"],
+          "description": "Store location where the invoice belongs"
+        },
+        "invoiceCode": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Invoice number or code from supplier"
+        },
+        "supplierName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Supplier / vendor corporate name or trade name"
+        },
+        "entryDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Date invoice was received / purchase made (YYYY-MM-DD)"
+        },
+        "dueDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Payment due date (YYYY-MM-DD)"
+        },
+        "amount": {
+          "type": "number",
+          "description": "Total amount in BRL"
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Payment barcode or linha digitavel used to prevent duplicates"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["a_pagar", "pago", "vencido"],
+          "description": "Current payment status"
+        },
+        "paidAt": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Payment confirmation timestamp or date if paid"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional notes or observation"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the user who owns this record"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": [
+        "storeId",
+        "invoiceCode",
+        "supplierName",
+        "entryDate",
+        "dueDate",
+        "amount",
+        "barcode",
+        "status",
+        "ownerId"
+      ]
+    },
+    "MonthlySales": {
+      "title": "MonthlySales",
+      "description": "Monthly sales revenue from store counter and iFood to calculate CMV and financial CMV",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "enum": ["botafogo", "boulevard", "americas", "urca"],
+          "description": "Store location"
+        },
+        "month": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$",
+          "description": "Year and month (YYYY-MM)"
+        },
+        "storeSales": {
+          "type": "number",
+          "description": "Store physical sales in BRL"
+        },
+        "ifoodSales": {
+          "type": "number",
+          "description": "iFood delivery sales in BRL"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the user"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": [
+        "storeId",
+        "month",
+        "storeSales",
+        "ifoodSales",
+        "ownerId"
+      ]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Configurable CMV target percentage and thresholds per store",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "enum": ["botafogo", "boulevard", "americas", "urca"],
+          "description": "Store location"
+        },
+        "cmvTarget": {
+          "type": "number",
+          "description": "Target optimal CMV percentage for this store"
+        },
+        "cmvWarningThreshold": {
+          "type": "number",
+          "description": "Warning limit threshold percentage"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the user"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": [
+        "storeId",
+        "cmvTarget",
+        "cmvWarningThreshold",
+        "ownerId"
+      ]
+    }
+  },
+  "firestore": {
+    "/invoices/{invoiceId}": {
+      "schema": "Invoice",
+      "description": "Purchased supplier invoices partitioned by store and protected by ownerId"
+    },
+    "/monthly_sales/{saleId}": {
+      "schema": "MonthlySales",
+      "description": "Monthly store and iFood sales data for CMV metrics"
+    },
+    "/store_settings/{settingId}": {
+      "schema": "StoreSettings",
+      "description": "Configurable CMV targets and warning thresholds per store"
+    }
+  }
+}
