@@ -107,4 +107,29 @@ export const DEFAULT_STORE_TARGETS: Record<StoreId, StoreCmvTarget> = {
   urca: { storeId: 'urca', cmvTarget: 27, cmvWarningThreshold: 32 },
 };
 
+export type UserRole = 'admin' | 'dono' | 'gerente';
+
+export interface SystemUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  assignedStore: StoreId | 'all';
+  password?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const DEFAULT_ADMIN_USER: SystemUser = {
+  id: 'master_admin',
+  email: 'admin@admin.com',
+  name: 'Administrador Master',
+  role: 'admin',
+  assignedStore: 'all',
+  password: '123456',
+  createdAt: '2025-01-01T00:00:00.000Z',
+  updatedAt: '2025-01-01T00:00:00.000Z'
+};
+
+
 

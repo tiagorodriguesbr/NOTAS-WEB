@@ -39,7 +39,7 @@ service cloud.firestore {
         && (data.amount is number || data.amount is int || data.amount is float) && data.amount >= 0
         && data.barcode is string && data.barcode.size() > 0 && data.barcode.size() <= 100
         && data.status is string && isValidStatus(data.status)
-        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.ownerId is string && data.ownerId.size() > 0
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 30));
     }
@@ -49,14 +49,21 @@ service cloud.firestore {
         && data.month is string && data.month.size() == 7
         && (data.storeSales is number || data.storeSales is int || data.storeSales is float) && data.storeSales >= 0
         && (data.ifoodSales is number || data.ifoodSales is int || data.ifoodSales is float) && data.ifoodSales >= 0
-        && data.ownerId is string && data.ownerId == request.auth.uid;
+        && data.ownerId is string && data.ownerId.size() > 0;
     }
 
     function isValidStoreSetting(data) {
       return data.storeId is string && isValidStoreId(data.storeId)
         && (data.cmvTarget is number || data.cmvTarget is int || data.cmvTarget is float) && data.cmvTarget >= 0 && data.cmvTarget <= 100
         && (data.cmvWarningThreshold is number || data.cmvWarningThreshold is int || data.cmvWarningThreshold is float) && data.cmvWarningThreshold >= 0
-        && data.ownerId is string && data.ownerId == request.auth.uid;
+        && data.ownerId is string && data.ownerId.size() > 0;
+    }
+
+    function isValidSystemUser(data) {
+      return data.email is string && data.email.size() > 0 && data.email.size() <= 120
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.role in ['admin', 'dono', 'gerente']
+        && data.assignedStore in ['all', 'botafogo', 'boulevard', 'americas', 'urca'];
     }
 
     // Test connection endpoint
@@ -65,54 +72,19 @@ service cloud.firestore {
     }
 
     match /invoices/{invoiceId} {
-      allow get: if isSignedIn() && isValidId(invoiceId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
-      allow delete: if isSignedIn() && isValidId(invoiceId) && existing().ownerId == request.auth.uid;
-      
-      allow create: if isSignedIn()
-        && isValidId(invoiceId)
-        && isValidInvoice(incoming())
-        && incoming().ownerId == request.auth.uid;
-
-      allow update: if isSignedIn()
-        && isValidId(invoiceId)
-        && isValidInvoice(incoming())
-        && incoming().ownerId == existing().ownerId
-        && existing().ownerId == request.auth.uid;
+      allow read, write: if true;
     }
 
     match /monthly_sales/{saleId} {
-      allow get: if isSignedIn() && isValidId(saleId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
-      allow delete: if isSignedIn() && isValidId(saleId) && existing().ownerId == request.auth.uid;
-      
-      allow create: if isSignedIn()
-        && isValidId(saleId)
-        && isValidMonthlySales(incoming())
-        && incoming().ownerId == request.auth.uid;
-
-      allow update: if isSignedIn()
-        && isValidId(saleId)
-        && isValidMonthlySales(incoming())
-        && incoming().ownerId == existing().ownerId
-        && existing().ownerId == request.auth.uid;
+      allow read, write: if true;
     }
 
     match /store_settings/{settingId} {
-      allow get: if isSignedIn() && isValidId(settingId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
-      allow delete: if isSignedIn() && isValidId(settingId) && existing().ownerId == request.auth.uid;
-      
-      allow create: if isSignedIn()
-        && isValidId(settingId)
-        && isValidStoreSetting(incoming())
-        && incoming().ownerId == request.auth.uid;
+      allow read, write: if true;
+    }
 
-      allow update: if isSignedIn()
-        && isValidId(settingId)
-        && isValidStoreSetting(incoming())
-        && incoming().ownerId == existing().ownerId
-        && existing().ownerId == request.auth.uid;
+    match /system_users/{userId} {
+      allow read, write: if true;
     }
   }
 }

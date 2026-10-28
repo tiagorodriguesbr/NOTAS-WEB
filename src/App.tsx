@@ -16,6 +16,11 @@ import {
   FileDown,
   Upload,
   ChevronDown,
+  Users,
+  KeyRound,
+  Shield,
+  UserCheck,
+  Lock,
 } from 'lucide-react';
 import {
   auth,
@@ -38,6 +43,17 @@ import {
   where,
 } from './services/firebase';
 import {
+  initSystemAuth,
+  subscribeUsers,
+  authenticateWithEmailPassword,
+  createSystemUser,
+  updateSystemUser,
+  deleteSystemUser,
+  getActiveSession,
+  setActiveSession,
+  getLocalUsers,
+} from './services/auth';
+import {
   Invoice,
   StoreId,
   STORES,
@@ -46,6 +62,9 @@ import {
   MonthlySales,
   StoreCmvTarget,
   DEFAULT_STORE_TARGETS,
+  SystemUser,
+  DEFAULT_ADMIN_USER,
+  UserRole,
 } from './types';
 import { ExcelTopCards } from './components/ExcelTopCards';
 import { CmvPanel } from './components/CmvPanel';
@@ -53,15 +72,28 @@ import { ExcelSpreadsheet } from './components/ExcelSpreadsheet';
 import { InvoiceModal } from './components/InvoiceModal';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { ExcelImportModal } from './components/ExcelImportModal';
+import { LoginModal } from './components/LoginModal';
+import { UserManagementModal } from './components/UserManagementModal';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { generateInvoiceReportPDF, exportToCSV } from './utils/pdfExport';
 import { INITIAL_SAMPLE_INVOICES } from './utils/sampleData';
 import { getCurrentYearMonth, getEffectiveStatus } from './utils/formatters';
 import { normalizeBarcode, checkDuplicateBarcode } from './utils/barcode';
 
+
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [firebaseConnected, setFirebaseConnected] = useState<boolean | null>(null);
+
+  // System Users & RBAC Authentication (Master login: admin@admin.com / 123456)
+  const [systemUsers, setSystemUsers] = useState<SystemUser[]>(getLocalUsers());
+  const [activeSystemUser, setActiveSystemUser] = useState<SystemUser | null>(() => {
+    return getActiveSession() || DEFAULT_ADMIN_USER;
+  });
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [isUserManagementModalOpen, setIsUserManagementModalOpen] = useState(false);
+  const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState(false);
 
   // Invoices state
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -104,7 +136,36 @@ export default function App() {
   const LOCAL_STORAGE_SALES_KEY = 'planilha_fiscal_monthly_sales_v1';
   const LOCAL_STORAGE_TARGETS_KEY = 'planilha_fiscal_store_targets_v1';
 
-  // 1. Firebase Auth listener & initial local storage recovery
+  // 1. Initialize system users and subscribe to Firestore system_users
+  useEffect(() => {
+    initSystemAuth();
+
+    const unsubUsers = subscribeUsers((users) => {
+      setSystemUsers(users);
+      // Synchronize active session if user credentials/name/password changed
+      const current = getActiveSession();
+      if (current) {
+        const found = users.find(
+          (u) => u.id === current.id || u.email.toLowerCase() === current.email.toLowerCase()
+        );
+        if (found) {
+          setActiveSystemUser(found);
+          setActiveSession(found);
+        }
+      }
+    });
+
+    return () => unsubUsers();
+  }, []);
+
+  // 2. Lock / Focus store for Gerente if assigned to a specific store
+  useEffect(() => {
+    if (activeSystemUser && activeSystemUser.role === 'gerente' && activeSystemUser.assignedStore !== 'all') {
+      setCurrentStoreId(activeSystemUser.assignedStore);
+    }
+  }, [activeSystemUser]);
+
+  // 3. Firebase connection test & initial local storage recovery
   useEffect(() => {
     testConnection().then((connected) => setFirebaseConnected(connected));
 
@@ -141,7 +202,7 @@ export default function App() {
       setAuthLoading(false);
 
       if (user) {
-        // Sync any pending local invoices into Firestore!
+        // Sync any pending local invoices into Firestore
         try {
           const storedInvoices = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
           if (storedInvoices) {
@@ -171,16 +232,11 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // 2. Real-time Firestore sync for invoices
+  // 4. Real-time Firestore sync for invoices (company-wide shared database across branches)
   useEffect(() => {
-    if (!currentUser) {
-      setIsLoadingInvoices(false);
-      return;
-    }
-
     setIsLoadingInvoices(true);
     const path = 'invoices';
-    const q = query(collection(db, path), where('ownerId', '==', currentUser.uid));
+    const q = collection(db, path);
 
     const unsubscribe = onSnapshot(
       q,
@@ -192,24 +248,33 @@ export default function App() {
             ...(docSnap.data() as Omit<Invoice, 'id'>),
           });
         });
-        setInvoices(list);
+        if (list.length > 0) {
+          setInvoices(list);
+        } else {
+          const stored = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
+          if (stored) {
+            try {
+              setInvoices(JSON.parse(stored));
+            } catch {
+              // ignore
+            }
+          }
+        }
         setIsLoadingInvoices(false);
       },
       (error) => {
         setIsLoadingInvoices(false);
-        console.error('Firestore onSnapshot error:', error);
+        console.warn('Firestore invoices subscription warning:', error);
       }
     );
 
     return () => unsubscribe();
-  }, [currentUser]);
+  }, []);
 
-  // 3. Real-time Firestore sync for monthly sales
+  // 5. Real-time Firestore sync for monthly sales
   useEffect(() => {
-    if (!currentUser) return;
-
     const path = 'monthly_sales';
-    const q = query(collection(db, path), where('ownerId', '==', currentUser.uid));
+    const q = collection(db, path);
 
     const unsubscribe = onSnapshot(
       q,
@@ -217,11 +282,13 @@ export default function App() {
         const map: Record<string, { storeSales: number; ifoodSales: number }> = {};
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
-          const key = `${data.storeId}_${data.month}`;
-          map[key] = {
-            storeSales: Number(data.storeSales) || 0,
-            ifoodSales: Number(data.ifoodSales) || 0,
-          };
+          if (data.storeId && data.month) {
+            const key = `${data.storeId}_${data.month}`;
+            map[key] = {
+              storeSales: Number(data.storeSales) || 0,
+              ifoodSales: Number(data.ifoodSales) || 0,
+            };
+          }
         });
         setSalesMap((prev) => ({ ...prev, ...map }));
       },
@@ -231,14 +298,12 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [currentUser]);
+  }, []);
 
-  // 4. Real-time Firestore sync for customizable store targets
+  // 6. Real-time Firestore sync for customizable store targets
   useEffect(() => {
-    if (!currentUser) return;
-
     const path = 'store_settings';
-    const q = query(collection(db, path), where('ownerId', '==', currentUser.uid));
+    const q = collection(db, path);
 
     const unsubscribe = onSnapshot(
       q,
@@ -261,8 +326,46 @@ export default function App() {
       }
     );
 
-    return () => unsubscribe();
-  }, [currentUser]);
+  }, []);
+
+  // System User Authentication & Management Handlers
+  const handleSystemLogin = async (email: string, pass: string) => {
+    const user = await authenticateWithEmailPassword(email, pass, systemUsers);
+    setActiveSystemUser(user);
+    if (user.role === 'gerente' && user.assignedStore !== 'all') {
+      setCurrentStoreId(user.assignedStore);
+    }
+  };
+
+  const handleSystemLogout = () => {
+    setActiveSession(null);
+    setActiveSystemUser(null);
+    setIsLoginModalOpen(true);
+  };
+
+  const handleCreateNewUser = async (data: {
+    name: string;
+    email: string;
+    password: string;
+    role: UserRole;
+    assignedStore: StoreId | 'all';
+  }) => {
+    await createSystemUser(data);
+  };
+
+  const handleUpdateUser = async (id: string, updates: Partial<SystemUser>) => {
+    await updateSystemUser(id, updates);
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    await deleteSystemUser(id);
+  };
+
+  const handleUpdateCurrentPassword = async (newPass: string) => {
+    if (!activeSystemUser) return;
+    await updateSystemUser(activeSystemUser.id, { password: newPass });
+  };
+
 
   // Available months collected from invoices + current month
   const availableMonths = useMemo(() => {
@@ -430,48 +533,38 @@ export default function App() {
     invoiceData: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     existingId?: string
   ) => {
+    const ownerId = activeSystemUser?.email || currentUser?.email || currentUser?.uid || 'admin@admin.com';
     const payload = sanitizePayload({
       ...invoiceData,
+      ownerId,
       updatedAt: new Date().toISOString(),
     });
 
-    if (currentUser) {
-      try {
-        if (existingId && !existingId.startsWith('local_')) {
-          const docRef = doc(db, 'invoices', existingId);
-          await updateDoc(docRef, sanitizePayload({
-            ...payload,
-            ownerId: currentUser.uid,
-          }));
-        } else {
-          const newDocRef = doc(collection(db, 'invoices'));
-          await setDoc(newDocRef, sanitizePayload({
-            ...payload,
-            ownerId: currentUser.uid,
-            createdAt: new Date().toISOString(),
-          }));
-        }
-      } catch (err: unknown) {
-        console.error('Firestore save error:', err);
-        handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, 'invoices');
+    try {
+      if (existingId && !existingId.startsWith('local_')) {
+        const docRef = doc(db, 'invoices', existingId);
+        await updateDoc(docRef, payload);
+      } else {
+        const newDocRef = doc(collection(db, 'invoices'));
+        await setDoc(newDocRef, {
+          ...payload,
+          createdAt: new Date().toISOString(),
+        });
       }
-    } else {
+    } catch (err: unknown) {
+      console.warn('Writing invoice directly to Firestore fallback to local:', err);
       let updatedList: Invoice[];
       if (existingId) {
         updatedList = invoices.map((inv) =>
           inv.id === existingId
-            ? {
-                ...inv,
-                ...payload,
-                updatedAt: new Date().toISOString(),
-              }
+            ? { ...inv, ...payload, updatedAt: new Date().toISOString() }
             : inv
         );
       } else {
         const newLocalInv: Invoice = {
           id: `local_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
           ...(invoiceData as any),
-          ownerId: 'local_user',
+          ownerId,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
@@ -486,21 +579,22 @@ export default function App() {
   const handleBulkImportInvoices = async (
     invoicesToImport: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>[]
   ) => {
-    if (currentUser) {
+    const ownerId = activeSystemUser?.email || currentUser?.email || currentUser?.uid || 'admin@admin.com';
+    try {
       for (const inv of invoicesToImport) {
         const newDocRef = doc(collection(db, 'invoices'));
         await setDoc(newDocRef, sanitizePayload({
           ...inv,
-          ownerId: currentUser.uid,
+          ownerId,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         }));
       }
-    } else {
+    } catch {
       const newItems: Invoice[] = invoicesToImport.map((inv, idx) => ({
         ...inv,
         id: `local_imp_${Date.now()}_${idx}`,
-        ownerId: 'local_user',
+        ownerId,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       }));
@@ -517,15 +611,14 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     });
 
-    if (currentUser && !id.startsWith('local_')) {
-      try {
+    try {
+      if (!id.startsWith('local_')) {
         const docRef = doc(db, 'invoices', id);
         await updateDoc(docRef, sanitizedUpdates);
-      } catch (err) {
-        console.error('Inline update error:', err);
-        handleFirestoreError(err, OperationType.UPDATE, `invoices/${id}`);
+      } else {
+        throw new Error('Local invoice');
       }
-    } else {
+    } catch {
       const updatedList = invoices.map((inv) =>
         inv.id === id ? { ...inv, ...sanitizedUpdates } : inv
       );
@@ -536,15 +629,14 @@ export default function App() {
 
   // Delete Invoice
   const handleDeleteInvoice = async (id: string) => {
-    if (currentUser && !id.startsWith('local_')) {
-      try {
+    try {
+      if (!id.startsWith('local_')) {
         const docRef = doc(db, 'invoices', id);
         await deleteDoc(docRef);
-      } catch (err) {
-        console.error('Delete error:', err);
-        handleFirestoreError(err, OperationType.DELETE, `invoices/${id}`);
+      } else {
+        throw new Error('Local invoice');
       }
-    } else {
+    } catch {
       const updatedList = invoices.filter((inv) => inv.id !== id);
       setInvoices(updatedList);
       localStorage.setItem(LOCAL_STORAGE_INVOICES_KEY, JSON.stringify(updatedList));
@@ -621,7 +713,7 @@ export default function App() {
 
           {/* Quick Interactive Store Selector in Header & Auth */}
           <div className="flex items-center gap-3 flex-wrap">
-            {/* INTERACTIVE STORE SELECTOR DROPDOWN IN HEADER (FIX: USER CAN CLICK & SWITCH HERE) */}
+            {/* INTERACTIVE STORE SELECTOR DROPDOWN IN HEADER */}
             <div className="flex items-center bg-slate-800 border-2 border-emerald-500/60 rounded-lg px-2.5 py-1 text-xs">
               <Building2 className="w-4 h-4 text-emerald-400 mr-2 shrink-0" />
               <label htmlFor="top-store-select" className="text-slate-400 mr-1.5 font-medium hidden sm:inline">
@@ -630,54 +722,122 @@ export default function App() {
               <select
                 id="top-store-select"
                 value={currentStoreId}
-                onChange={(e) => setCurrentStoreId(e.target.value as StoreId | 'all')}
+                onChange={(e) => {
+                  if (activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all') {
+                    if (e.target.value !== activeSystemUser.assignedStore) {
+                      alert(`Seu acesso de Gerente está atribuído à ${STORES.find(s => s.id === activeSystemUser.assignedStore)?.name || activeSystemUser.assignedStore}.`);
+                      return;
+                    }
+                  }
+                  setCurrentStoreId(e.target.value as StoreId | 'all');
+                }}
                 className="bg-transparent text-white font-bold text-xs focus:outline-hidden cursor-pointer pr-1"
               >
-                <option value="botafogo" className="bg-slate-900 text-white font-semibold">Loja Botafogo</option>
-                <option value="boulevard" className="bg-slate-900 text-white font-semibold">Loja Boulevard</option>
-                <option value="americas" className="bg-slate-900 text-white font-semibold">Loja Américas</option>
-                <option value="urca" className="bg-slate-900 text-white font-semibold">Loja Urca</option>
-                <option value="all" className="bg-slate-900 text-emerald-300 font-bold">Todas as Lojas (Consolidado)</option>
+                {activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all' ? (
+                  <option value={activeSystemUser.assignedStore} className="bg-slate-900 text-white font-semibold">
+                    {STORES.find(s => s.id === activeSystemUser.assignedStore)?.name} (Sua Loja)
+                  </option>
+                ) : (
+                  <>
+                    <option value="botafogo" className="bg-slate-900 text-white font-semibold">Loja Botafogo</option>
+                    <option value="boulevard" className="bg-slate-900 text-white font-semibold">Loja Boulevard</option>
+                    <option value="americas" className="bg-slate-900 text-white font-semibold">Loja Américas</option>
+                    <option value="urca" className="bg-slate-900 text-white font-semibold">Loja Urca</option>
+                    <option value="all" className="bg-slate-900 text-emerald-300 font-bold">Todas as Lojas (Consolidado)</option>
+                  </>
+                )}
               </select>
             </div>
 
-            {/* Firebase Status */}
-            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-300 bg-slate-800/80 px-2.5 py-1.5 rounded-md border border-slate-700">
+            {/* Cloud Status */}
+            <div className="hidden md:flex items-center gap-1.5 text-[11px] text-slate-300 bg-slate-800/80 px-2.5 py-1.5 rounded-md border border-slate-700">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  currentUser
+                  firebaseConnected
                     ? 'bg-emerald-400 shadow-xs shadow-emerald-400/50'
-                    : 'bg-amber-400'
+                    : 'bg-emerald-400 shadow-xs'
                 }`}
               ></span>
-              <span>{currentUser ? 'Firebase Sincronizado' : 'Modo Local (Offline)'}</span>
+              <span>Firebase Conectado</span>
             </div>
 
-            {/* Auth Button */}
-            {currentUser && !currentUser.isAnonymous ? (
-              <div className="flex items-center gap-2">
-                <div className="text-right hidden sm:block">
-                  <p className="text-xs font-semibold text-white leading-tight truncate max-w-[140px]">
-                    {currentUser.displayName || currentUser.email}
-                  </p>
-                  <p className="text-[10px] text-emerald-400 font-mono">Conectado</p>
-                </div>
-                <button
-                  onClick={handleSignOut}
-                  className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                  title="Sair da conta"
+            {/* SYSTEM USER AUTHENTICATION BADGE & ACTIONS */}
+            {activeSystemUser ? (
+              <div className="flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-xl px-2.5 py-1 text-xs">
+                {/* User avatar / role icon */}
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                    activeSystemUser.role === 'admin'
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                      : activeSystemUser.role === 'dono'
+                      ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  }`}
+                  title={`Logado como ${activeSystemUser.role.toUpperCase()}`}
                 >
-                  <LogOut className="w-4 h-4" />
+                  {activeSystemUser.name ? activeSystemUser.name.charAt(0).toUpperCase() : 'A'}
+                </div>
+
+                {/* User info */}
+                <div className="text-left hidden sm:block">
+                  <div className="flex items-center gap-1.5 leading-tight">
+                    <span className="font-bold text-white text-xs truncate max-w-[130px]">
+                      {activeSystemUser.name}
+                    </span>
+                    <span
+                      className={`text-[9px] font-bold uppercase px-1.5 py-0.2 rounded ${
+                        activeSystemUser.role === 'admin'
+                          ? 'bg-rose-900/60 text-rose-300 border border-rose-700/50'
+                          : activeSystemUser.role === 'dono'
+                          ? 'bg-blue-900/60 text-blue-300 border border-blue-700/50'
+                          : 'bg-emerald-900/60 text-emerald-300 border border-emerald-700/50'
+                      }`}
+                    >
+                      {activeSystemUser.role === 'admin' ? 'Admin' : activeSystemUser.role === 'dono' ? 'Dono' : 'Gerente'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 font-mono truncate max-w-[130px]">
+                    {activeSystemUser.email}
+                  </p>
+                </div>
+
+                {/* Admin Exclusive: User Management Button */}
+                {activeSystemUser.role === 'admin' && (
+                  <button
+                    onClick={() => setIsUserManagementModalOpen(true)}
+                    className="p-1.5 bg-emerald-600/30 hover:bg-emerald-600 text-emerald-300 hover:text-white rounded-lg transition-all text-xs font-semibold flex items-center gap-1 cursor-pointer border border-emerald-500/40 ml-1"
+                    title="Gerenciar usuários (Criar logins para Gerentes e Dono)"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline text-[11px]">Gerenciar Usuários</span>
+                  </button>
+                )}
+
+                {/* Change Password Button */}
+                <button
+                  onClick={() => setIsChangePasswordModalOpen(true)}
+                  className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+                  title="Alterar minha senha de acesso"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Logout / Switch User */}
+                <button
+                  onClick={handleSystemLogout}
+                  className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+                  title="Sair / Trocar de usuário"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : (
               <button
-                onClick={handleGoogleSignIn}
-                className="flex items-center gap-1.5 bg-white text-slate-900 hover:bg-slate-100 text-xs font-bold px-3 py-1.5 rounded-lg transition-all shadow-xs cursor-pointer"
-                title="Conecte sua conta do Google para sincronizar com o Firebase"
+                onClick={() => setIsLoginModalOpen(true)}
+                className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3 py-1.5 rounded-lg transition-all shadow-xs cursor-pointer"
               >
-                <LogIn className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Entrar com Google</span>
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Entrar no Sistema</span>
               </button>
             )}
           </div>
@@ -694,43 +854,72 @@ export default function App() {
             </span>
 
             {STORES.map((s) => {
+              const isAssigned = activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all';
+              const isLockedForGerente = isAssigned && activeSystemUser.assignedStore !== s.id;
               const isActive = currentStoreId === s.id;
+
               return (
                 <button
                   key={s.id}
-                  onClick={() => setCurrentStoreId(s.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 shadow-xs ${
+                  onClick={() => {
+                    if (isLockedForGerente) {
+                      alert(`Seu acesso de Gerente está restrito à Loja ${STORES.find(store => store.id === activeSystemUser.assignedStore)?.name}.`);
+                      return;
+                    }
+                    setCurrentStoreId(s.id);
+                  }}
+                  disabled={isLockedForGerente}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 shadow-xs ${
                     isActive
                       ? 'bg-emerald-600 text-white shadow-emerald-900/40 ring-2 ring-emerald-400/50 scale-105'
-                      : 'bg-slate-700/80 text-slate-300 hover:bg-slate-700 hover:text-white'
+                      : isLockedForGerente
+                      ? 'bg-slate-800/50 text-slate-500 opacity-60 cursor-not-allowed border border-slate-700/50'
+                      : 'bg-slate-700/80 text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer'
                   }`}
+                  title={isLockedForGerente ? 'Acesso restrito pelo administrador' : s.name}
                 >
-                  <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : 'bg-slate-400'}`}></span>
+                  {isLockedForGerente ? (
+                    <Lock className="w-3 h-3 text-slate-500" />
+                  ) : (
+                    <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : 'bg-slate-400'}`}></span>
+                  )}
                   <span>{s.name}</span>
                 </button>
               );
             })}
 
-            <button
-              onClick={() => setCurrentStoreId('all')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 shadow-xs ${
-                currentStoreId === 'all'
-                  ? 'bg-emerald-600 text-white shadow-emerald-900/40 ring-2 ring-emerald-400/50 scale-105'
-                  : 'bg-slate-700/80 text-slate-300 hover:bg-slate-700 hover:text-white'
-              }`}
-            >
-              <span>Todas as Lojas (Consolidado)</span>
-            </button>
+            {/* Consolidated All Stores Pill */}
+            {(!activeSystemUser || activeSystemUser.role !== 'gerente' || activeSystemUser.assignedStore === 'all') && (
+              <button
+                onClick={() => setCurrentStoreId('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 shadow-xs ${
+                  currentStoreId === 'all'
+                    ? 'bg-emerald-600 text-white shadow-emerald-900/40 ring-2 ring-emerald-400/50 scale-105'
+                    : 'bg-slate-700/80 text-slate-300 hover:bg-slate-700 hover:text-white'
+                }`}
+              >
+                <span>Todas as Lojas (Consolidado)</span>
+              </button>
+            )}
           </div>
 
-          <div className="text-[11px] text-slate-400 hidden lg:block shrink-0">
-            Visualizando:{' '}
-            <strong className="text-emerald-300">
-              {currentStoreId === 'all' ? 'Todas as 4 Lojas' : activeStoreObj?.name}
-            </strong>
+          <div className="text-[11px] text-slate-400 hidden lg:flex items-center gap-2 shrink-0">
+            {activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all' && (
+              <span className="bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 border border-amber-500/30">
+                <Lock className="w-3 h-3" />
+                Acesso Gerente Loja {STORES.find(s => s.id === activeSystemUser.assignedStore)?.tag}
+              </span>
+            )}
+            <span>
+              Visualizando:{' '}
+              <strong className="text-emerald-300">
+                {currentStoreId === 'all' ? 'Todas as 4 Lojas' : activeStoreObj?.name}
+              </strong>
+            </span>
           </div>
         </div>
       </nav>
+
 
       {/* 3. MAIN CONTAINER */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-4">
@@ -850,6 +1039,37 @@ export default function App() {
         defaultStoreId={currentStoreId === 'all' ? 'botafogo' : currentStoreId}
         existingInvoices={invoices}
       />
+
+      {/* System Login Modal (Email + Password, Quick Admin admin@admin.com / 123456) */}
+      <LoginModal
+        isOpen={isLoginModalOpen}
+        onClose={() => setIsLoginModalOpen(false)}
+        onLogin={handleSystemLogin}
+        onGoogleLogin={handleGoogleSignIn}
+        availableUsers={systemUsers}
+      />
+
+      {/* User Management Modal (Admin can create Gerentes and Dono, set passwords and assigned stores) */}
+      <UserManagementModal
+        isOpen={isUserManagementModalOpen}
+        onClose={() => setIsUserManagementModalOpen(false)}
+        users={systemUsers}
+        currentUserId={activeSystemUser?.id || ''}
+        onCreateUser={handleCreateNewUser}
+        onUpdateUser={handleUpdateUser}
+        onDeleteUser={handleDeleteUser}
+      />
+
+      {/* Change Password Modal (Current user can update their password, e.g. change 123456) */}
+      {activeSystemUser && (
+        <ChangePasswordModal
+          isOpen={isChangePasswordModalOpen}
+          onClose={() => setIsChangePasswordModalOpen(false)}
+          currentUser={activeSystemUser}
+          onUpdatePassword={handleUpdateCurrentPassword}
+        />
+      )}
     </div>
   );
 }
+

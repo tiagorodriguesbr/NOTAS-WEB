@@ -155,6 +155,49 @@
         "cmvWarningThreshold",
         "ownerId"
       ]
+    },
+    "SystemUser": {
+      "title": "SystemUser",
+      "description": "System user account with role-based access for Admin, Owner, and Store Managers",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "User email address"
+        },
+        "name": {
+          "type": "string",
+          "description": "User full name"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "dono", "gerente"],
+          "description": "Access level role"
+        },
+        "assignedStore": {
+          "type": "string",
+          "enum": ["all", "botafogo", "boulevard", "americas", "urca"],
+          "description": "Store assignment"
+        },
+        "password": {
+          "type": "string",
+          "description": "User login password or credential token"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Update timestamp"
+        }
+      },
+      "required": [
+        "email",
+        "name",
+        "role",
+        "assignedStore"
+      ]
     }
   },
   "firestore": {
@@ -169,6 +212,10 @@
     "/store_settings/{settingId}": {
       "schema": "StoreSettings",
       "description": "Configurable CMV targets and warning thresholds per store"
+    },
+    "/system_users/{userId}": {
+      "schema": "SystemUser",
+      "description": "System user profiles, roles, and credentials"
     }
   }
 }
