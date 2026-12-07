@@ -6,8 +6,6 @@ import {
   deleteDoc,
   updateDoc,
   onSnapshot,
-  handleFirestoreError,
-  OperationType,
 } from './firebase';
 import { getDocs } from 'firebase/firestore';
 import {
@@ -18,7 +16,8 @@ import {
 } from '../types';
 
 const STORES_STORAGE_KEY = 'stockcrepelocks_stores_v1';
-const STORES_SEEDED_KEY = 'stockcrepelocks_stores_seeded_v1';
+const DELETED_STORES_KEY = 'stockcrepelocks_deleted_stores_v1';
+const DEFAULT_STORE_IDS = new Set(DEFAULT_STORES.map((s) => s.id));
 
 const cleanData = (data: Record<string, any> | object): Record<string, unknown> => {
   const result: Record<string, unknown> = {};
@@ -29,6 +28,46 @@ const cleanData = (data: Record<string, any> | object): Record<string, unknown> 
   }
   return result;
 };
+
+const toFirestoreStorePayload = (store: StoreInfo): Record<string, unknown> => {
+  const { pendingSync: _p, syncedToCloud: _s, ...rest } = store;
+  return cleanData(rest);
+};
+
+function getDeletedStoreIds(): string[] {
+  try {
+    const raw = localStorage.getItem(DELETED_STORES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveDeletedStoreIds(ids: string[]): void {
+  try {
+    localStorage.setItem(DELETED_STORES_KEY, JSON.stringify(Array.from(new Set(ids))));
+  } catch {
+    // ignore
+  }
+}
+
+function markStoreDeleted(id: string): void {
+  const current = getDeletedStoreIds();
+  if (!current.includes(id)) {
+    saveDeletedStoreIds([...current, id]);
+  }
+}
+
+function unmarkStoreDeleted(id: string): void {
+  const current = getDeletedStoreIds();
+  if (current.includes(id)) {
+    saveDeletedStoreIds(current.filter((item) => item !== id));
+  }
+}
 
 export function getLocalStores(): StoreInfo[] {
   try {
@@ -53,15 +92,28 @@ export function saveLocalStores(stores: StoreInfo[]): void {
   }
 }
 
+function sortStores(list: StoreInfo[]): StoreInfo[] {
+  const defaultOrder = DEFAULT_STORES.map((s) => s.id);
+  return [...list].sort((a, b) => {
+    const idxA = defaultOrder.indexOf(a.id);
+    const idxB = defaultOrder.indexOf(b.id);
+    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+    return (a.createdAt || '').localeCompare(b.createdAt || '');
+  });
+}
+
 function generateStoreSlug(name: string, existingIds: string[]): string {
-  const base = name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/^loja\s+/i, '')
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 32) || `loja_${Date.now()}`;
+  const base =
+    name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/^loja\s+/i, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 32) || `loja_${Date.now()}`;
 
   let candidate = base;
   let counter = 2;
@@ -72,35 +124,114 @@ function generateStoreSlug(name: string, existingIds: string[]): string {
   return candidate;
 }
 
-// Seed default stores once if neither localStorage nor Firestore has stores yet
-export async function initStores(): Promise<void> {
-  const alreadySeeded = localStorage.getItem(STORES_SEEDED_KEY) === 'true';
-  const localRaw = localStorage.getItem(STORES_STORAGE_KEY);
+function isLocalCustomizationUnsynced(localStore: StoreInfo, remoteStore?: StoreInfo): boolean {
+  if (localStore.pendingSync) return true;
+  if (localStore.syncedToCloud) return false;
 
+  // Store was created or edited locally before syncedToCloud tracking existed
+  if (!DEFAULT_STORE_IDS.has(localStore.id)) {
+    return true;
+  }
+
+  // Default store that was customized locally (e.g. renamed "Loja Urca" -> "Loja Urca Nova")
+  const defaultDef = DEFAULT_STORES.find((d) => d.id === localStore.id);
+  const localDiffersFromDefault =
+    defaultDef &&
+    (localStore.name !== defaultDef.name ||
+      localStore.tag !== defaultDef.tag ||
+      localStore.description !== defaultDef.description ||
+      localStore.badgeBg !== defaultDef.badgeBg);
+
+  if (localDiffersFromDefault && remoteStore) {
+    const remoteStillDefault =
+      defaultDef &&
+      remoteStore.name === defaultDef.name &&
+      remoteStore.tag === defaultDef.tag;
+    if (remoteStillDefault) return true;
+  }
+
+  return false;
+}
+
+// Seed & reconcile stores between localStorage and Firestore
+export async function initStores(): Promise<void> {
+  const localRaw = localStorage.getItem(STORES_STORAGE_KEY);
   if (!localRaw) {
     saveLocalStores(DEFAULT_STORES);
   }
 
-  if (alreadySeeded) return;
+  const localStores = getLocalStores();
+  const deletedIds = getDeletedStoreIds();
 
   try {
     const snapshot = await getDocs(collection(db, 'stores'));
+
     if (snapshot.empty) {
-      for (const store of DEFAULT_STORES) {
+      // Seed Firestore using current local stores (preserves custom stores created locally!)
+      const seededStores: StoreInfo[] = [];
+      for (const store of localStores) {
+        if (deletedIds.includes(store.id)) continue;
+        const now = new Date().toISOString();
+        const payload: StoreInfo = {
+          ...store,
+          createdAt: store.createdAt || now,
+          updatedAt: store.updatedAt || now,
+        };
+        await setDoc(doc(db, 'stores', store.id), toFirestoreStorePayload(payload), {
+          merge: true,
+        });
+        seededStores.push({ ...payload, pendingSync: false, syncedToCloud: true });
+      }
+      if (seededStores.length > 0) {
+        saveLocalStores(sortStores(seededStores));
+      }
+      return;
+    }
+
+    // Firestore already has stores: push any unsynced/custom local stores up to Firestore
+    const remoteMap = new Map<string, StoreInfo>();
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data();
+      remoteMap.set(docSnap.id, {
+        id: docSnap.id,
+        name: data.name || docSnap.id,
+        tag: data.tag || docSnap.id.slice(0, 3).toUpperCase(),
+        color: data.color || STORE_COLOR_PRESETS[0].color,
+        badgeBg: data.badgeBg || STORE_COLOR_PRESETS[0].badgeBg,
+        badgeText: data.badgeText || STORE_COLOR_PRESETS[0].badgeText,
+        description: data.description || '',
+        createdAt: data.createdAt,
+        updatedAt: data.updatedAt,
+      });
+    });
+
+    for (const localStore of localStores) {
+      if (deletedIds.includes(localStore.id)) continue;
+      const remoteStore = remoteMap.get(localStore.id);
+      if (!remoteStore && isLocalCustomizationUnsynced(localStore)) {
+        const now = new Date().toISOString();
         await setDoc(
-          doc(db, 'stores', store.id),
-          cleanData({
-            ...store,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+          doc(db, 'stores', localStore.id),
+          toFirestoreStorePayload({
+            ...localStore,
+            createdAt: localStore.createdAt || now,
+            updatedAt: localStore.updatedAt || now,
+          }),
+          { merge: true }
+        );
+      } else if (remoteStore && isLocalCustomizationUnsynced(localStore, remoteStore)) {
+        await setDoc(
+          doc(db, 'stores', localStore.id),
+          toFirestoreStorePayload({
+            ...localStore,
+            updatedAt: localStore.updatedAt || new Date().toISOString(),
           }),
           { merge: true }
         );
       }
     }
-    localStorage.setItem(STORES_SEEDED_KEY, 'true');
   } catch (err) {
-    console.warn('Could not seed default stores to Firestore (offline or pending setup):', err);
+    console.warn('Could not sync stores with Firestore (offline or pending setup):', err);
   }
 }
 
@@ -108,59 +239,138 @@ export function subscribeStores(
   onStoresUpdate: (stores: StoreInfo[]) => void
 ): () => void {
   const storesRef = collection(db, 'stores');
+  let isSyncingPending = false;
 
   const unsubscribe = onSnapshot(
     storesRef,
     async (snapshot) => {
-      if (!snapshot.empty) {
-        const list: StoreInfo[] = [];
-        const remoteIds = new Set<string>();
-        snapshot.forEach((docSnap) => {
-          remoteIds.add(docSnap.id);
-          const data = docSnap.data();
-          list.push({
-            id: docSnap.id,
-            name: data.name || docSnap.id,
-            tag: data.tag || docSnap.id.slice(0, 3).toUpperCase(),
-            color: data.color || STORE_COLOR_PRESETS[0].color,
-            badgeBg: data.badgeBg || STORE_COLOR_PRESETS[0].badgeBg,
-            badgeText: data.badgeText || STORE_COLOR_PRESETS[0].badgeText,
-            description: data.description || '',
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt,
+      const deletedIds = getDeletedStoreIds();
+      const localStores = getLocalStores();
+      const localMap = new Map(localStores.map((s) => [s.id, s]));
+
+      if (snapshot.empty) {
+        onStoresUpdate(localStores);
+        if (!snapshot.metadata.fromCache && !isSyncingPending) {
+          isSyncingPending = true;
+          initStores().finally(() => {
+            isSyncingPending = false;
           });
-        });
-
-        // Keep any locally created stores that haven't finished syncing to Firestore yet
-        const localPending = getLocalStores().filter(
-          (s) => s.pendingSync && !remoteIds.has(s.id)
-        );
-        for (const pending of localPending) {
-          list.push(pending);
-          try {
-            const { pendingSync: _ignore, ...toSave } = pending;
-            await setDoc(doc(db, 'stores', pending.id), cleanData(toSave));
-          } catch {
-            // Keep pendingSync for next retry
-          }
         }
-
-        // Sort so default order appears first, then creation date
-        const defaultOrder = DEFAULT_STORES.map((s) => s.id);
-        list.sort((a, b) => {
-          const idxA = defaultOrder.indexOf(a.id);
-          const idxB = defaultOrder.indexOf(b.id);
-          if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-          if (idxA !== -1) return -1;
-          if (idxB !== -1) return 1;
-          return (a.createdAt || '').localeCompare(b.createdAt || '');
-        });
-
-        saveLocalStores(list);
-        onStoresUpdate(list);
-      } else {
-        onStoresUpdate(getLocalStores());
+        return;
       }
+
+      const remoteMap = new Map<string, StoreInfo>();
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        remoteMap.set(docSnap.id, {
+          id: docSnap.id,
+          name: data.name || docSnap.id,
+          tag: data.tag || docSnap.id.slice(0, 3).toUpperCase(),
+          color: data.color || STORE_COLOR_PRESETS[0].color,
+          badgeBg: data.badgeBg || STORE_COLOR_PRESETS[0].badgeBg,
+          badgeText: data.badgeText || STORE_COLOR_PRESETS[0].badgeText,
+          description: data.description || '',
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+          pendingSync: false,
+          syncedToCloud: true,
+        });
+      });
+
+      // Retry pending deletes if a locally deleted store is still in Firestore
+      const remainingDeletedIds: string[] = [];
+      for (const delId of deletedIds) {
+        if (remoteMap.has(delId)) {
+          remainingDeletedIds.push(delId);
+          remoteMap.delete(delId);
+          deleteDoc(doc(db, 'stores', delId)).catch(() => {
+            // keep for next retry
+          });
+        }
+      }
+      if (remainingDeletedIds.length !== deletedIds.length) {
+        saveDeletedStoreIds(remainingDeletedIds);
+      }
+
+      const mergedMap = new Map<string, StoreInfo>(remoteMap);
+      const storesToPushToFirestore: StoreInfo[] = [];
+
+      // Check local stores for unsynced creations or edits (including legacy custom stores)
+      for (const localStore of localStores) {
+        if (remainingDeletedIds.includes(localStore.id)) continue;
+
+        const remoteStore = remoteMap.get(localStore.id);
+        if (!remoteStore) {
+          if (isLocalCustomizationUnsynced(localStore)) {
+            const candidate: StoreInfo = {
+              ...localStore,
+              pendingSync: true,
+            };
+            mergedMap.set(localStore.id, candidate);
+            storesToPushToFirestore.push(candidate);
+          }
+        } else if (isLocalCustomizationUnsynced(localStore, remoteStore)) {
+          const candidate: StoreInfo = {
+            ...remoteStore,
+            ...localStore,
+            pendingSync: true,
+          };
+          mergedMap.set(localStore.id, candidate);
+          storesToPushToFirestore.push(candidate);
+        } else if (
+          localStore.pendingSync &&
+          localStore.updatedAt &&
+          remoteStore.updatedAt &&
+          localStore.updatedAt > remoteStore.updatedAt
+        ) {
+          const candidate: StoreInfo = { ...localStore, pendingSync: true };
+          mergedMap.set(localStore.id, candidate);
+          storesToPushToFirestore.push(candidate);
+        }
+      }
+
+      // Ensure at least default stores exist if everything got emptied
+      if (mergedMap.size === 0) {
+        for (const def of DEFAULT_STORES) {
+          mergedMap.set(def.id, def);
+        }
+      }
+
+      const sorted = sortStores(Array.from(mergedMap.values()));
+      saveLocalStores(sorted);
+      onStoresUpdate(sorted);
+
+      // Push any pending/legacy custom stores to Firestore in background
+      if (storesToPushToFirestore.length > 0 && !isSyncingPending) {
+        isSyncingPending = true;
+        try {
+          for (const pending of storesToPushToFirestore) {
+            const now = new Date().toISOString();
+            const payload: StoreInfo = {
+              ...pending,
+              createdAt: pending.createdAt || now,
+              updatedAt: pending.updatedAt || now,
+            };
+            await setDoc(doc(db, 'stores', pending.id), toFirestoreStorePayload(payload), {
+              merge: true,
+            });
+            const latest = getLocalStores().map((s) =>
+              s.id === pending.id
+                ? { ...s, pendingSync: false, syncedToCloud: true }
+                : s
+            );
+            saveLocalStores(latest);
+          }
+          onStoresUpdate(getLocalStores());
+        } catch (err) {
+          console.warn('Pending store sync retry deferred:', err);
+        } finally {
+          isSyncingPending = false;
+        }
+      }
+
+      // Keep local reference to prevent unused warning
+      void localMap;
     },
     (error) => {
       console.warn('Firestore stores subscription error, falling back to local:', error);
@@ -219,20 +429,24 @@ export async function createStore(data: {
     updatedAt: now,
   };
 
+  unmarkStoreDeleted(newId);
+
   let syncedToFirestore = false;
-  // Persist store document to Firestore
   try {
-    await setDoc(doc(db, 'stores', newId), cleanData(newStore));
+    await setDoc(doc(db, 'stores', newId), toFirestoreStorePayload(newStore));
     syncedToFirestore = true;
   } catch (err) {
     console.warn('Failed to create store in Firestore (saved locally with pendingSync):', err);
   }
 
-  const storeToCache: StoreInfo = syncedToFirestore ? newStore : { ...newStore, pendingSync: true };
-  const updated = [...currentStores, storeToCache];
+  const storeToSave: StoreInfo = syncedToFirestore
+    ? { ...newStore, pendingSync: false, syncedToCloud: true }
+    : { ...newStore, pendingSync: true, syncedToCloud: false };
+
+  const updated = sortStores([...currentStores, storeToSave]);
   saveLocalStores(updated);
 
-  // Persist initial CMV target for the new store if provided
+  // Persist initial CMV target for the new store
   const targetVal = data.cmvTarget ?? DEFAULT_STORE_TARGETS.botafogo.cmvTarget;
   const warningVal = data.cmvWarningThreshold ?? DEFAULT_STORE_TARGETS.botafogo.cmvWarningThreshold;
   try {
@@ -242,7 +456,7 @@ export async function createStore(data: {
         storeId: newId,
         cmvTarget: targetVal,
         cmvWarningThreshold: warningVal,
-        ownerId: data.ownerId || 'admin',
+        ownerId: data.ownerId || 'admin@admin.com',
         updatedAt: now,
       })
     );
@@ -250,18 +464,20 @@ export async function createStore(data: {
     console.warn('Failed to save initial CMV target for store:', err);
   }
 
-  return newStore;
+  return storeToSave;
 }
 
 export async function updateStore(
   id: string,
   updates: Partial<StoreInfo> & { colorKey?: string }
-): Promise<void> {
+): Promise<boolean> {
   const currentStores = getLocalStores();
+  const existing = currentStores.find((s) => s.id === id);
   const preset = updates.colorKey
     ? STORE_COLOR_PRESETS.find((p) => p.key === updates.colorKey)
     : undefined;
 
+  const now = new Date().toISOString();
   const finalUpdates: Partial<StoreInfo> = {
     ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
     ...(updates.tag !== undefined
@@ -281,39 +497,67 @@ export async function updateStore(
           badgeText: preset.badgeText,
         }
       : {}),
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
   };
 
-  const updated = currentStores.map((s) => (s.id === id ? { ...s, ...finalUpdates } : s));
-  saveLocalStores(updated);
+  const mergedStore: StoreInfo = {
+    ...(existing || {
+      id,
+      name: updates.name?.trim() || id,
+      tag: updates.tag?.trim().toUpperCase() || id.slice(0, 3).toUpperCase(),
+      color: STORE_COLOR_PRESETS[0].color,
+      badgeBg: STORE_COLOR_PRESETS[0].badgeBg,
+      badgeText: STORE_COLOR_PRESETS[0].badgeText,
+      description: '',
+    }),
+    ...finalUpdates,
+  };
 
+  let syncedToFirestore = false;
   try {
-    await setDoc(doc(db, 'stores', id), cleanData({ ...updated.find((s) => s.id === id), ...finalUpdates }), {
+    await setDoc(doc(db, 'stores', id), toFirestoreStorePayload(mergedStore), {
       merge: true,
     });
+    syncedToFirestore = true;
   } catch (err) {
-    console.warn('Failed to update store in Firestore:', err);
+    console.warn('Failed to setDoc store update in Firestore:', err);
     try {
       await updateDoc(doc(db, 'stores', id), cleanData(finalUpdates));
+      syncedToFirestore = true;
     } catch (err2) {
       console.warn('Fallback updateDoc store failed:', err2);
     }
   }
+
+  const updatedList = currentStores.map((s) =>
+    s.id === id
+      ? {
+          ...mergedStore,
+          pendingSync: !syncedToFirestore,
+          syncedToCloud: syncedToFirestore ? true : s.syncedToCloud,
+        }
+      : s
+  );
+  saveLocalStores(updatedList);
+  return syncedToFirestore;
 }
 
-export async function deleteStore(id: string): Promise<void> {
+export async function deleteStore(id: string): Promise<boolean> {
   const currentStores = getLocalStores();
   if (currentStores.length <= 1) {
     throw new Error('É necessário manter pelo menos 1 loja cadastrada no sistema.');
   }
 
+  markStoreDeleted(id);
   const updated = currentStores.filter((s) => s.id !== id);
   saveLocalStores(updated);
 
   try {
     await deleteDoc(doc(db, 'stores', id));
+    unmarkStoreDeleted(id);
+    return true;
   } catch (err) {
-    console.warn('Failed to delete store from Firestore:', err);
-    handleFirestoreError(err, OperationType.DELETE, `stores/${id}`);
+    console.warn('Failed to delete store from Firestore (queued for retry):', err);
+    return false;
   }
 }

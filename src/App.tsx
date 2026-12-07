@@ -194,9 +194,79 @@ export default function App() {
     }
   }, [activeSystemUser]);
 
-  // 3. Firebase connection test & initial local storage recovery
+  // 3. Firebase connection test, local storage recovery & pending local-to-cloud sync
   useEffect(() => {
-    testConnection().then((connected) => setFirebaseConnected(connected));
+    const syncPendingLocalInvoices = async (ownerId: string) => {
+      try {
+        const storedInvoices = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
+        if (!storedInvoices) return;
+        const localInvoices: Invoice[] = JSON.parse(storedInvoices);
+        if (!Array.isArray(localInvoices) || localInvoices.length === 0) return;
+
+        const remainingLocal: Invoice[] = [];
+        for (const locInv of localInvoices) {
+          if (locInv.id.startsWith('local_')) {
+            try {
+              const { id: _ignore, ...toSave } = locInv;
+              const newDocRef = doc(collection(db, 'invoices'));
+              await setDoc(
+                newDocRef,
+                sanitizePayload({
+                  ...toSave,
+                  ownerId: locInv.ownerId && locInv.ownerId !== 'local_user' ? locInv.ownerId : ownerId,
+                  createdAt: locInv.createdAt || new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                })
+              );
+            } catch {
+              remainingLocal.push(locInv);
+            }
+          }
+        }
+        if (remainingLocal.length > 0) {
+          localStorage.setItem(LOCAL_STORAGE_INVOICES_KEY, JSON.stringify(remainingLocal));
+        } else {
+          localStorage.removeItem(LOCAL_STORAGE_INVOICES_KEY);
+        }
+      } catch (e) {
+        console.warn('Syncing local invoices to Firestore:', e);
+      }
+    };
+
+    const syncPendingLocalTargetsAndSales = async (ownerId: string) => {
+      try {
+        const storedTargets = localStorage.getItem(LOCAL_STORAGE_TARGETS_KEY);
+        if (storedTargets) {
+          const parsedTargets = JSON.parse(storedTargets) as Record<string, StoreCmvTarget>;
+          for (const [storeKey, targetObj] of Object.entries(parsedTargets || {})) {
+            if (targetObj && typeof targetObj.cmvTarget === 'number') {
+              await setDoc(
+                doc(db, 'store_settings', storeKey),
+                sanitizePayload({
+                  storeId: storeKey,
+                  cmvTarget: targetObj.cmvTarget,
+                  cmvWarningThreshold: targetObj.cmvWarningThreshold,
+                  ownerId,
+                  updatedAt: new Date().toISOString(),
+                }),
+                { merge: true }
+              );
+            }
+          }
+        }
+      } catch {
+        // Ignore offline target sync errors
+      }
+    };
+
+    testConnection().then((connected) => {
+      setFirebaseConnected(connected);
+      if (connected) {
+        const defaultOwner = activeSystemUser?.email || 'admin@admin.com';
+        syncPendingLocalInvoices(defaultOwner);
+        syncPendingLocalTargetsAndSales(defaultOwner);
+      }
+    });
 
     // Load initial local invoices, sales, and store targets from localStorage
     try {
@@ -231,30 +301,7 @@ export default function App() {
       setAuthLoading(false);
 
       if (user) {
-        // Sync any pending local invoices into Firestore
-        try {
-          const storedInvoices = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
-          if (storedInvoices) {
-            const localInvoices: Invoice[] = JSON.parse(storedInvoices);
-            if (Array.isArray(localInvoices) && localInvoices.length > 0) {
-              for (const locInv of localInvoices) {
-                if (locInv.id.startsWith('local_')) {
-                  const { id: _ignore, ...toSave } = locInv;
-                  const newDocRef = doc(collection(db, 'invoices'));
-                  await setDoc(newDocRef, sanitizePayload({
-                    ...toSave,
-                    ownerId: user.uid,
-                    createdAt: locInv.createdAt || new Date().toISOString(),
-                    updatedAt: new Date().toISOString(),
-                  }));
-                }
-              }
-              localStorage.removeItem(LOCAL_STORAGE_INVOICES_KEY);
-            }
-          }
-        } catch (e) {
-          console.warn('Syncing local invoices to Firestore:', e);
-        }
+        await syncPendingLocalInvoices(user.uid);
       }
     });
 
@@ -277,17 +324,22 @@ export default function App() {
             ...(docSnap.data() as Omit<Invoice, 'id'>),
           });
         });
-        if (list.length > 0) {
-          setInvoices(list);
-        } else {
-          const stored = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
-          if (stored) {
-            try {
-              setInvoices(JSON.parse(stored));
-            } catch {
-              // ignore
+
+        let localPending: Invoice[] = [];
+        const stored = localStorage.getItem(LOCAL_STORAGE_INVOICES_KEY);
+        if (stored) {
+          try {
+            const parsed = JSON.parse(stored);
+            if (Array.isArray(parsed)) {
+              localPending = parsed.filter((inv) => inv?.id?.startsWith('local_'));
             }
+          } catch {
+            // ignore
           }
+        }
+
+        if (list.length > 0 || localPending.length > 0) {
+          setInvoices([...localPending, ...list]);
         }
         setIsLoadingInvoices(false);
       },
@@ -430,9 +482,10 @@ export default function App() {
   const handleUpdateStore = async (
     id: string,
     updates: Partial<StoreInfo> & { colorKey?: string }
-  ) => {
-    await updateStore(id, updates);
+  ): Promise<boolean> => {
+    const synced = await updateStore(id, updates);
     setStores(getLocalStores());
+    return synced;
   };
 
   const handleDeleteStore = async (id: string) => {
@@ -1180,6 +1233,7 @@ export default function App() {
         onUpdateStore={handleUpdateStore}
         onDeleteStore={handleDeleteStore}
         onSelectStore={(id) => setCurrentStoreId(id)}
+        firebaseConnected={firebaseConnected}
       />
 
       {/* Change Password Modal (Current user can update their password, e.g. change 123456) */}

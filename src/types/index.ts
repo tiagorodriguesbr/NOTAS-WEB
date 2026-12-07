@@ -11,6 +11,7 @@ export interface StoreInfo {
   createdAt?: string;
   updatedAt?: string;
   pendingSync?: boolean;
+  syncedToCloud?: boolean;
 }
 
 export interface StoreColorPreset {
@@ -200,6 +201,8 @@ export interface SystemUser {
   password?: string;
   createdAt?: string;
   updatedAt?: string;
+  pendingSync?: boolean;
+  syncedToCloud?: boolean;
 }
 
 export const DEFAULT_ADMIN_USER: SystemUser = {

@@ -8,6 +8,7 @@ import {
   X,
   AlertCircle,
   CheckCircle2,
+  AlertTriangle,
   Tag,
   MapPin,
   Palette,
@@ -38,9 +39,10 @@ interface StoreManagementModalProps {
   onUpdateStore: (
     id: string,
     updates: Partial<StoreInfo> & { colorKey?: string }
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onDeleteStore: (id: string) => Promise<void>;
   onSelectStore?: (id: string) => void;
+  firebaseConnected?: boolean | null;
 }
 
 export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
@@ -53,6 +55,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
   onUpdateStore,
   onDeleteStore,
   onSelectStore,
+  firebaseConnected,
 }) => {
   // Create form state
   const [name, setName] = useState('');
@@ -63,7 +66,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
   const [cmvTarget, setCmvTarget] = useState('28');
   const [cmvWarningThreshold, setCmvWarningThreshold] = useState('33');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
 
   // Edit store state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -121,10 +124,17 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
         cmvWarningThreshold: parsedWarning,
       });
 
-      setFeedback({
-        type: 'success',
-        message: `Loja "${created.name}" (${created.tag}) criada com sucesso e pronta para uso!`,
-      });
+      if (created.pendingSync) {
+        setFeedback({
+          type: 'warning',
+          message: `Loja "${created.name}" (${created.tag}) salva apenas neste navegador (Modo Local). Para aparecer no celular e em abas anônimas, verifique se o topo mostra "Firebase Conectado".`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          message: `Loja "${created.name}" (${created.tag}) criada e sincronizada no Firebase! Já está disponível em todos os dispositivos.`,
+        });
+      }
 
       setName('');
       setTag('');
@@ -158,14 +168,21 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
       return;
     }
     try {
-      await onUpdateStore(id, {
+      const synced = await onUpdateStore(id, {
         name: editName.trim(),
         tag: editTag.trim() || suggestTagFromName(editName),
         description: editDescription.trim(),
         colorKey: editColorKey,
       });
       setEditingId(null);
-      setFeedback({ type: 'success', message: 'Dados da loja atualizados com sucesso!' });
+      if (synced) {
+        setFeedback({ type: 'success', message: 'Dados da loja atualizados e sincronizados no Firebase!' });
+      } else {
+        setFeedback({
+          type: 'warning',
+          message: 'Alteração salva localmente. Aguardando conexão com o Firebase para sincronizar entre dispositivos.',
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -236,14 +253,18 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
             className={`px-5 py-3 flex items-center justify-between text-xs font-semibold border-b ${
               feedback.type === 'success'
                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : feedback.type === 'warning'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
                 : 'bg-rose-50 text-rose-800 border-rose-200'
             }`}
           >
             <div className="flex items-center gap-2">
               {feedback.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : feedback.type === 'warning' ? (
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
               ) : (
-                <AlertCircle className="w-4 h-4 text-rose-600" />
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
               )}
               <span>{feedback.message}</span>
             </div>
@@ -398,8 +419,20 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
                   {stores.length}
                 </span>
               </h3>
-              <span className="text-[11px] text-slate-400">
-                Sincronizado via Firebase
+              <span
+                className={`text-[11px] font-medium ${
+                  firebaseConnected === true
+                    ? 'text-emerald-600'
+                    : firebaseConnected === false
+                    ? 'text-amber-600'
+                    : 'text-slate-400'
+                }`}
+              >
+                {firebaseConnected === true
+                  ? 'Sincronizado via Firebase'
+                  : firebaseConnected === false
+                  ? 'Modo Local (Sem Sync)'
+                  : 'Conectando Firebase...'}
               </span>
             </div>
 
@@ -488,6 +521,11 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
                             <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-semibold">
                               Meta ≤ {target.cmvTarget}%
                             </span>
+                            {s.pendingSync && (
+                              <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-300 px-2 py-0.5 rounded-full font-semibold">
+                                Pendente Sync
+                              </span>
+                            )}
                           </div>
                           <p className="text-[11px] text-slate-500">{s.description || 'Sem descrição'}</p>
                         </div>
