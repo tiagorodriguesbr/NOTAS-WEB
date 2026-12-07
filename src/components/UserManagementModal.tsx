@@ -18,12 +18,13 @@ import {
   Edit2,
   Save,
 } from 'lucide-react';
-import { SystemUser, UserRole, StoreId, STORES } from '../types';
+import { SystemUser, UserRole, StoreId, StoreInfo } from '../types';
 
 interface UserManagementModalProps {
   isOpen: boolean;
   onClose: () => void;
   users: SystemUser[];
+  stores: StoreInfo[];
   currentUserId: string;
   onCreateUser: (data: {
     name: string;
@@ -40,6 +41,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   isOpen,
   onClose,
   users,
+  stores,
   currentUserId,
   onCreateUser,
   onUpdateUser,
@@ -279,7 +281,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     onChange={(e) => setAssignedStore(e.target.value as StoreId | 'all')}
                     className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
                   >
-                    {STORES.map((s) => (
+                    {stores.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} ({s.tag})
                       </option>
@@ -381,7 +383,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         <span className="text-[10px] bg-slate-100 text-slate-700 font-medium px-2 py-0.5 rounded-full border border-slate-200">
                           {u.assignedStore === 'all'
                             ? 'Todas as Lojas'
-                            : STORES.find((s) => s.id === u.assignedStore)?.name || u.assignedStore}
+                            : stores.find((s) => s.id === u.assignedStore)?.name || u.assignedStore}
                         </span>
                       </div>
                     </div>

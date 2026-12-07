@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   FileSpreadsheet,
@@ -11,7 +11,7 @@ import {
   Building2,
   HelpCircle,
 } from 'lucide-react';
-import { Invoice, StoreId, STORES, InvoiceStatus } from '../types';
+import { Invoice, StoreId, StoreInfo, InvoiceStatus } from '../types';
 import { normalizeBarcode, checkDuplicateBarcode } from '../utils/barcode';
 import { formatCurrencyBRL, formatDateBR, getTodayISODate } from '../utils/formatters';
 
@@ -20,6 +20,7 @@ interface ExcelImportModalProps {
   onClose: () => void;
   onImport: (invoicesToImport: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>[]) => Promise<void>;
   defaultStoreId: StoreId;
+  stores: StoreInfo[];
   existingInvoices: Invoice[];
 }
 
@@ -42,6 +43,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   onClose,
   onImport,
   defaultStoreId,
+  stores,
   existingInvoices,
 }) => {
   const [activeTab, setActiveTab] = useState<'upload' | 'paste'>('upload');
@@ -51,6 +53,12 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedTargetStore(defaultStoreId);
+    }
+  }, [isOpen, defaultStoreId]);
 
   // Helper to parse date string into YYYY-MM-DD
   const parseDateToISO = (val: unknown): string => {
@@ -104,10 +112,19 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     return isNaN(num) ? 0 : num;
   };
 
-  // Map store string to valid StoreId
+  // Map store string to valid StoreId dynamically
   const detectStoreId = (raw: unknown): StoreId => {
     if (!raw) return selectedTargetStore;
-    const s = String(raw).toLowerCase().trim();
+    const s = String(raw).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const dynamicMatch = stores.find(
+      (st) =>
+        s === st.id.toLowerCase() ||
+        s === st.tag.toLowerCase() ||
+        st.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(s) ||
+        s.includes(st.id.toLowerCase()) ||
+        s.includes(st.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^loja\s+/i, ''))
+    );
+    if (dynamicMatch) return dynamicMatch.id;
     if (s.includes('bota') || s.includes('btf')) return 'botafogo';
     if (s.includes('boul') || s.includes('blv')) return 'boulevard';
     if (s.includes('amer') || s.includes('ame') || s.includes('barra')) return 'americas';
@@ -227,7 +244,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
 
       if (cleanBarcode && !cleanBarcode.startsWith('SEM_CODIGO')) {
         // Check in existing DB
-        const match = checkDuplicateBarcode(cleanBarcode, rowStoreId, existingInvoices);
+        const match = checkDuplicateBarcode(cleanBarcode, rowStoreId, existingInvoices, undefined, stores);
         if (match.isDuplicate) {
           isDup = true;
           dupMsg = `Já cadastrado na Loja ${match.matchedStoreName} (NF: ${match.matchedInvoice?.invoiceCode})`;
@@ -427,7 +444,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
               onChange={(e) => setSelectedTargetStore(e.target.value as StoreId)}
               className="bg-white border border-slate-300 rounded px-2.5 py-1 text-xs font-semibold text-slate-800"
             >
-              {STORES.map((s) => (
+              {stores.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
@@ -536,7 +553,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                   </thead>
                   <tbody>
                     {parsedRows.slice(0, 50).map((row, idx) => {
-                      const storeName = STORES.find((s) => s.id === row.storeId)?.tag || row.storeId;
+                      const storeName = stores.find((s) => s.id === row.storeId)?.tag || row.storeId;
                       return (
                         <tr
                           key={idx}

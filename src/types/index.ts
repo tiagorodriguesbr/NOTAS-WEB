@@ -1,4 +1,4 @@
-export type StoreId = 'botafogo' | 'boulevard' | 'americas' | 'urca';
+export type StoreId = string;
 
 export interface StoreInfo {
   id: StoreId;
@@ -8,9 +8,87 @@ export interface StoreInfo {
   badgeBg: string;
   badgeText: string;
   description: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
-export const STORES: StoreInfo[] = [
+export interface StoreColorPreset {
+  key: string;
+  label: string;
+  color: string;
+  badgeBg: string;
+  badgeText: string;
+  dotClass: string;
+}
+
+export const STORE_COLOR_PRESETS: StoreColorPreset[] = [
+  {
+    key: 'emerald',
+    label: 'Esmeralda',
+    color: 'border-emerald-600 text-emerald-800 bg-emerald-50',
+    badgeBg: 'bg-emerald-100',
+    badgeText: 'text-emerald-800',
+    dotClass: 'bg-emerald-500',
+  },
+  {
+    key: 'blue',
+    label: 'Azul',
+    color: 'border-blue-600 text-blue-800 bg-blue-50',
+    badgeBg: 'bg-blue-100',
+    badgeText: 'text-blue-800',
+    dotClass: 'bg-blue-500',
+  },
+  {
+    key: 'amber',
+    label: 'Âmbar',
+    color: 'border-amber-600 text-amber-800 bg-amber-50',
+    badgeBg: 'bg-amber-100',
+    badgeText: 'text-amber-800',
+    dotClass: 'bg-amber-500',
+  },
+  {
+    key: 'purple',
+    label: 'Roxo',
+    color: 'border-purple-600 text-purple-800 bg-purple-50',
+    badgeBg: 'bg-purple-100',
+    badgeText: 'text-purple-800',
+    dotClass: 'bg-purple-500',
+  },
+  {
+    key: 'rose',
+    label: 'Rosa',
+    color: 'border-rose-600 text-rose-800 bg-rose-50',
+    badgeBg: 'bg-rose-100',
+    badgeText: 'text-rose-800',
+    dotClass: 'bg-rose-500',
+  },
+  {
+    key: 'cyan',
+    label: 'Ciano',
+    color: 'border-cyan-600 text-cyan-800 bg-cyan-50',
+    badgeBg: 'bg-cyan-100',
+    badgeText: 'text-cyan-800',
+    dotClass: 'bg-cyan-500',
+  },
+  {
+    key: 'indigo',
+    label: 'Índigo',
+    color: 'border-indigo-600 text-indigo-800 bg-indigo-50',
+    badgeBg: 'bg-indigo-100',
+    badgeText: 'text-indigo-800',
+    dotClass: 'bg-indigo-500',
+  },
+  {
+    key: 'orange',
+    label: 'Laranja',
+    color: 'border-orange-600 text-orange-800 bg-orange-50',
+    badgeBg: 'bg-orange-100',
+    badgeText: 'text-orange-800',
+    dotClass: 'bg-orange-500',
+  },
+];
+
+export const DEFAULT_STORES: StoreInfo[] = [
   {
     id: 'botafogo',
     name: 'Loja Botafogo',
@@ -18,7 +96,7 @@ export const STORES: StoreInfo[] = [
     color: 'border-emerald-600 text-emerald-800 bg-emerald-50',
     badgeBg: 'bg-emerald-100',
     badgeText: 'text-emerald-800',
-    description: 'Unidade Botafogo - Rio de Janeiro'
+    description: 'Unidade Botafogo - Rio de Janeiro',
   },
   {
     id: 'boulevard',
@@ -27,7 +105,7 @@ export const STORES: StoreInfo[] = [
     color: 'border-blue-600 text-blue-800 bg-blue-50',
     badgeBg: 'bg-blue-100',
     badgeText: 'text-blue-800',
-    description: 'Unidade Shopping Boulevard'
+    description: 'Unidade Shopping Boulevard',
   },
   {
     id: 'americas',
@@ -36,7 +114,7 @@ export const STORES: StoreInfo[] = [
     color: 'border-amber-600 text-amber-800 bg-amber-50',
     badgeBg: 'bg-amber-100',
     badgeText: 'text-amber-800',
-    description: 'Unidade Av. das Américas - Barra'
+    description: 'Unidade Av. das Américas - Barra',
   },
   {
     id: 'urca',
@@ -45,9 +123,11 @@ export const STORES: StoreInfo[] = [
     color: 'border-purple-600 text-purple-800 bg-purple-50',
     badgeBg: 'bg-purple-100',
     badgeText: 'text-purple-800',
-    description: 'Unidade Urca'
-  }
+    description: 'Unidade Urca',
+  },
 ];
+
+export const STORES: StoreInfo[] = DEFAULT_STORES;
 
 export type InvoiceStatus = 'a_pagar' | 'pago' | 'vencido';
 
@@ -128,8 +208,5 @@ export const DEFAULT_ADMIN_USER: SystemUser = {
   assignedStore: 'all',
   password: '123456',
   createdAt: '2025-01-01T00:00:00.000Z',
-  updatedAt: '2025-01-01T00:00:00.000Z'
+  updatedAt: '2025-01-01T00:00:00.000Z',
 };
-
-
-

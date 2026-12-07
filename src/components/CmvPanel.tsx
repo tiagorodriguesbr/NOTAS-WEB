@@ -16,11 +16,12 @@ import {
   X,
   Target,
 } from 'lucide-react';
-import { Invoice, StoreId, STORES, StoreCmvTarget, DEFAULT_STORE_TARGETS } from '../types';
+import { Invoice, StoreId, STORES, StoreInfo, StoreCmvTarget, DEFAULT_STORE_TARGETS } from '../types';
 import { formatCurrencyBRL, getMonthYearLabel } from '../utils/formatters';
 
 interface CmvPanelProps {
   invoices: Invoice[];
+  stores: StoreInfo[];
   currentStoreId: StoreId | 'all';
   selectedMonth: string; // YYYY-MM
   storeSales: number;
@@ -32,6 +33,7 @@ interface CmvPanelProps {
 
 export const CmvPanel: React.FC<CmvPanelProps> = ({
   invoices,
+  stores,
   currentStoreId,
   selectedMonth,
   storeSales,
@@ -90,17 +92,19 @@ export const CmvPanel: React.FC<CmvPanelProps> = ({
   // Active target dynamically computed from storeTargets prop
   const activeTarget: StoreCmvTarget = useMemo(() => {
     if (currentStoreId === 'all') {
-      const allList = Object.values(storeTargets);
+      const allList = stores.map(
+        (s) => storeTargets[s.id] || DEFAULT_STORE_TARGETS[s.id] || { storeId: s.id, cmvTarget: 28, cmvWarningThreshold: 33 }
+      );
       const avgT = allList.reduce((acc, curr) => acc + curr.cmvTarget, 0) / (allList.length || 1);
       const avgW = allList.reduce((acc, curr) => acc + curr.cmvWarningThreshold, 0) / (allList.length || 1);
       return {
-        storeId: 'botafogo',
+        storeId: stores[0]?.id || 'botafogo',
         cmvTarget: Math.round(avgT * 10) / 10,
         cmvWarningThreshold: Math.round(avgW * 10) / 10,
       };
     }
-    return storeTargets[currentStoreId] || DEFAULT_STORE_TARGETS[currentStoreId];
-  }, [currentStoreId, storeTargets]);
+    return storeTargets[currentStoreId] || DEFAULT_STORE_TARGETS[currentStoreId] || { storeId: currentStoreId, cmvTarget: 28, cmvWarningThreshold: 33 };
+  }, [currentStoreId, storeTargets, stores]);
 
   const handleBlurOrSave = async () => {
     setIsSaving(true);
@@ -136,7 +140,7 @@ export const CmvPanel: React.FC<CmvPanelProps> = ({
   const activeStoreName =
     currentStoreId === 'all'
       ? 'Todas as Lojas (Consolidado)'
-      : STORES.find((s) => s.id === currentStoreId)?.name || currentStoreId;
+      : stores.find((s) => s.id === currentStoreId)?.name || currentStoreId;
 
   // Status badge based on store's customized target
   const getCmvBadge = (rate: number) => {
@@ -485,9 +489,13 @@ export const CmvPanel: React.FC<CmvPanelProps> = ({
                 Altere os valores abaixo e clique em <strong>Salvar Metas</strong> para atualizar os indicadores da tela:
               </p>
 
-              <div className="space-y-3">
-                {STORES.map((store) => {
-                  const current = localTargets[store.id] || DEFAULT_STORE_TARGETS[store.id];
+              <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
+                {stores.map((store) => {
+                  const current = localTargets[store.id] || DEFAULT_STORE_TARGETS[store.id] || {
+                    storeId: store.id,
+                    cmvTarget: 28,
+                    cmvWarningThreshold: 33,
+                  };
                   const isCurrentStore = currentStoreId === store.id;
                   return (
                     <div
@@ -525,7 +533,9 @@ export const CmvPanel: React.FC<CmvPanelProps> = ({
                                 setLocalTargets((prev) => ({
                                   ...prev,
                                   [store.id]: {
+                                    ...current,
                                     ...prev[store.id],
+                                    storeId: store.id,
                                     cmvTarget: val,
                                   },
                                 }));
@@ -552,7 +562,9 @@ export const CmvPanel: React.FC<CmvPanelProps> = ({
                                 setLocalTargets((prev) => ({
                                   ...prev,
                                   [store.id]: {
+                                    ...current,
                                     ...prev[store.id],
+                                    storeId: store.id,
                                     cmvWarningThreshold: val,
                                   },
                                 }));

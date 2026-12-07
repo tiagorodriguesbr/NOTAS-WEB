@@ -19,7 +19,7 @@ import {
   ExternalLink,
   ChevronDown,
 } from 'lucide-react';
-import { Invoice, StoreId, STORES, InvoiceStatus } from '../types';
+import { Invoice, StoreId, StoreInfo, InvoiceStatus } from '../types';
 import {
   formatCurrencyBRL,
   formatDateBR,
@@ -29,6 +29,7 @@ import { normalizeBarcode, formatBarcodeDisplay, checkDuplicateBarcode } from '.
 
 interface ExcelSpreadsheetProps {
   invoices: Invoice[];
+  stores: StoreInfo[];
   currentStoreId: StoreId | 'all';
   onStoreChange: (storeId: StoreId | 'all') => void;
   onAddInvoice: () => void;
@@ -40,12 +41,14 @@ interface ExcelSpreadsheetProps {
   onExportPDF: () => void;
   onExportCSV: () => void;
   statusFilter: InvoiceStatus | 'all';
+  lockedStoreId?: StoreId | null;
 }
 
 type SortField = 'invoiceCode' | 'supplierName' | 'entryDate' | 'dueDate' | 'amount' | 'status' | 'storeId';
 
 export const ExcelSpreadsheet: React.FC<ExcelSpreadsheetProps> = ({
   invoices,
+  stores,
   currentStoreId,
   onStoreChange,
   onAddInvoice,
@@ -57,6 +60,7 @@ export const ExcelSpreadsheet: React.FC<ExcelSpreadsheetProps> = ({
   onExportPDF,
   onExportCSV,
   statusFilter,
+  lockedStoreId,
 }) => {
   // Advanced filter states
   const [searchQuery, setSearchQuery] = useState('');
@@ -416,23 +420,30 @@ export const ExcelSpreadsheet: React.FC<ExcelSpreadsheetProps> = ({
         </div>
       )}
 
-      {/* 3. STORE TABS BAR (STYLE: EXCEL SHEET TABS - BOTAFOGO, BOULEVARD, AMERICAS, URCA) */}
+      {/* 3. STORE TABS BAR (STYLE: EXCEL SHEET TABS) */}
       <div className="bg-slate-200 border-b border-slate-300 px-3 pt-2 flex items-center gap-1 overflow-x-auto scrollbar-thin">
-        <span className="text-[11px] font-bold text-slate-600 px-2 pb-2 uppercase tracking-wider flex items-center gap-1">
+        <span className="text-[11px] font-bold text-slate-600 px-2 pb-2 uppercase tracking-wider flex items-center gap-1 shrink-0">
           Lojas:
         </span>
 
         {/* Individual Store Tabs */}
-        {STORES.map((store) => {
+        {stores.map((store) => {
+          const isLocked = Boolean(lockedStoreId && lockedStoreId !== store.id);
           const isActive = currentStoreId === store.id;
           return (
             <button
               key={store.id}
-              onClick={() => onStoreChange(store.id)}
-              className={`flex items-center gap-2 px-4 py-1.5 text-xs font-bold rounded-t-md transition-all cursor-pointer border-t border-x ${
+              onClick={() => {
+                if (isLocked) return;
+                onStoreChange(store.id);
+              }}
+              disabled={isLocked}
+              className={`flex items-center gap-2 px-4 py-1.5 text-xs font-bold rounded-t-md transition-all border-t border-x shrink-0 ${
                 isActive
-                  ? 'bg-white text-emerald-900 border-slate-300 border-b-white -mb-[1px] shadow-xs'
-                  : 'bg-slate-300/70 text-slate-700 hover:bg-slate-300 border-transparent hover:text-slate-900'
+                  ? 'bg-white text-emerald-900 border-slate-300 border-b-white -mb-[1px] shadow-xs cursor-pointer'
+                  : isLocked
+                  ? 'bg-slate-200/60 text-slate-400 border-transparent cursor-not-allowed'
+                  : 'bg-slate-300/70 text-slate-700 hover:bg-slate-300 border-transparent hover:text-slate-900 cursor-pointer'
               }`}
             >
               <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-emerald-600' : 'bg-slate-400'}`}></span>
@@ -442,16 +453,18 @@ export const ExcelSpreadsheet: React.FC<ExcelSpreadsheetProps> = ({
         })}
 
         {/* Consolidated Tab */}
-        <button
-          onClick={() => onStoreChange('all')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-t-md transition-all cursor-pointer border-t border-x ${
-            currentStoreId === 'all'
-              ? 'bg-white text-emerald-900 border-slate-300 border-b-white -mb-[1px] shadow-xs'
-              : 'bg-slate-300/70 text-slate-700 hover:bg-slate-300 border-transparent hover:text-slate-900'
-          }`}
-        >
-          <span>Todas as Lojas (Consolidado)</span>
-        </button>
+        {!lockedStoreId && (
+          <button
+            onClick={() => onStoreChange('all')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-t-md transition-all cursor-pointer border-t border-x shrink-0 ${
+              currentStoreId === 'all'
+                ? 'bg-white text-emerald-900 border-slate-300 border-b-white -mb-[1px] shadow-xs'
+                : 'bg-slate-300/70 text-slate-700 hover:bg-slate-300 border-transparent hover:text-slate-900'
+            }`}
+          >
+            <span>Todas as Lojas (Consolidado)</span>
+          </button>
+        )}
       </div>
 
       {/* 4. THE EXCEL GRID TABLE */}
@@ -598,10 +611,10 @@ export const ExcelSpreadsheet: React.FC<ExcelSpreadsheetProps> = ({
                 const rowIndex = index + 1;
                 const isSelected = selectedIds.has(inv.id);
                 const effStatus = getEffectiveStatus(inv);
-                const storeObj = STORES.find((s) => s.id === inv.storeId);
+                const storeObj = stores.find((s) => s.id === inv.storeId);
 
                 // Barcode duplicate test for in-grid warning
-                const dupTest = checkDuplicateBarcode(inv.barcode, inv.storeId, invoices, inv.id);
+                const dupTest = checkDuplicateBarcode(inv.barcode, inv.storeId, invoices, inv.id, stores);
 
                 return (
                   <tr

@@ -38,7 +38,8 @@ export function checkDuplicateBarcode(
   barcodeToTest: string,
   currentStoreId: StoreId,
   allInvoices: Invoice[],
-  excludeInvoiceId?: string
+  excludeInvoiceId?: string,
+  storesList: { id: string; name: string }[] = STORES
 ): DuplicateMatch {
   const clean = normalizeBarcode(barcodeToTest);
   if (!clean || clean.length < 5) {
@@ -54,7 +55,7 @@ export function checkDuplicateBarcode(
     return { isDuplicate: false, matchType: 'none' };
   }
 
-  const matchedStore = STORES.find((s) => s.id === match.storeId);
+  const matchedStore = storesList.find((s) => s.id === match.storeId);
   const matchType = match.storeId === currentStoreId ? 'same_store' : 'other_store';
 
   return {

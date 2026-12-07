@@ -11,7 +11,7 @@ import {
   FileText,
   Barcode as BarcodeIcon,
 } from 'lucide-react';
-import { Invoice, StoreId, STORES, InvoiceStatus } from '../types';
+import { Invoice, StoreId, StoreInfo, InvoiceStatus } from '../types';
 import { checkDuplicateBarcode, normalizeBarcode } from '../utils/barcode';
 import { getTodayISODate, formatCurrencyBRL, formatDateBR } from '../utils/formatters';
 
@@ -21,6 +21,7 @@ interface InvoiceModalProps {
   onSave: (invoiceData: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>, id?: string) => Promise<void>;
   invoiceToEdit?: Invoice | null;
   defaultStoreId: StoreId;
+  stores: StoreInfo[];
   allInvoices: Invoice[];
   onOpenBarcodeScanner: () => void;
   scannedCodeBuffer?: {
@@ -36,6 +37,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   onSave,
   invoiceToEdit,
   defaultStoreId,
+  stores,
   allInvoices,
   onOpenBarcodeScanner,
   scannedCodeBuffer,
@@ -102,8 +104,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   // Real-time duplicate check based on barcode
   const duplicateCheck = useMemo(() => {
-    return checkDuplicateBarcode(barcode, storeId, allInvoices, invoiceToEdit?.id);
-  }, [barcode, storeId, allInvoices, invoiceToEdit]);
+    return checkDuplicateBarcode(barcode, storeId, allInvoices, invoiceToEdit?.id, stores);
+  }, [barcode, storeId, allInvoices, invoiceToEdit, stores]);
 
   // Auto-suggest list of known suppliers
   const knownSuppliers = useMemo(() => {
@@ -310,7 +312,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 onChange={(e) => setStoreId(e.target.value as StoreId)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-white font-medium"
               >
-                {STORES.map((s) => (
+                {stores.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.description})
                   </option>
