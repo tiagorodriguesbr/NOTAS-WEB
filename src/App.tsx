@@ -21,6 +21,7 @@ import {
   Shield,
   UserCheck,
   Lock,
+  Store,
 } from 'lucide-react';
 import {
   auth,
@@ -54,9 +55,17 @@ import {
   getLocalUsers,
 } from './services/auth';
 import {
+  initStores,
+  subscribeStores,
+  getLocalStores,
+  createStore,
+  updateStore,
+  deleteStore,
+} from './services/stores';
+import {
   Invoice,
   StoreId,
-  STORES,
+  StoreInfo,
   InvoiceStatus,
   MonthFilterMode,
   MonthlySales,
@@ -75,6 +84,7 @@ import { ExcelImportModal } from './components/ExcelImportModal';
 import { LoginModal } from './components/LoginModal';
 import { UserManagementModal } from './components/UserManagementModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
+import { StoreManagementModal } from './components/StoreManagementModal';
 import { generateInvoiceReportPDF, exportToCSV } from './utils/pdfExport';
 import { INITIAL_SAMPLE_INVOICES } from './utils/sampleData';
 import { getCurrentYearMonth, getEffectiveStatus } from './utils/formatters';
@@ -85,6 +95,10 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [firebaseConnected, setFirebaseConnected] = useState<boolean | null>(null);
+
+  // Dynamic Stores state (default 4 + user-created stores)
+  const [stores, setStores] = useState<StoreInfo[]>(() => getLocalStores());
+  const [isStoreManagementModalOpen, setIsStoreManagementModalOpen] = useState(false);
 
   // System Users & RBAC Authentication (Master login: admin@admin.com / 123456)
   const [systemUsers, setSystemUsers] = useState<SystemUser[]>(getLocalUsers());
@@ -106,7 +120,7 @@ export default function App() {
   const [storeTargets, setStoreTargets] = useState<Record<StoreId, StoreCmvTarget>>(DEFAULT_STORE_TARGETS);
 
   // Filters state (two-way bound across header, top switcher, and Excel tabs)
-  const [currentStoreId, setCurrentStoreId] = useState<StoreId | 'all'>('botafogo');
+  const [currentStoreId, setCurrentStoreId] = useState<StoreId | 'all'>(() => getLocalStores()[0]?.id || 'botafogo');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentYearMonth());
   const [monthFilterMode, setMonthFilterMode] = useState<MonthFilterMode>('entry');
   const [statusFilter, setStatusFilter] = useState<InvoiceStatus | 'all'>('all');
@@ -136,9 +150,10 @@ export default function App() {
   const LOCAL_STORAGE_SALES_KEY = 'planilha_fiscal_monthly_sales_v1';
   const LOCAL_STORAGE_TARGETS_KEY = 'planilha_fiscal_store_targets_v1';
 
-  // 1. Initialize system users and subscribe to Firestore system_users
+  // 1. Initialize system users & dynamic stores and subscribe to Firestore
   useEffect(() => {
     initSystemAuth();
+    initStores();
 
     const unsubUsers = subscribeUsers((users) => {
       setSystemUsers(users);
@@ -155,8 +170,22 @@ export default function App() {
       }
     });
 
-    return () => unsubUsers();
+    const unsubStores = subscribeStores((updatedStores) => {
+      setStores(updatedStores);
+    });
+
+    return () => {
+      unsubUsers();
+      unsubStores();
+    };
   }, []);
+
+  // Ensure currentStoreId remains valid if a store is deleted
+  useEffect(() => {
+    if (currentStoreId !== 'all' && stores.length > 0 && !stores.some((s) => s.id === currentStoreId)) {
+      setCurrentStoreId(stores[0].id);
+    }
+  }, [stores, currentStoreId]);
 
   // 2. Lock / Focus store for Gerente if assigned to a specific store
   useEffect(() => {
@@ -308,7 +337,7 @@ export default function App() {
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        const map: Partial<Record<StoreId, StoreCmvTarget>> = {};
+        const map: Record<StoreId, StoreCmvTarget> = {};
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
           if (data.storeId) {
@@ -326,6 +355,7 @@ export default function App() {
       }
     );
 
+    return () => unsubscribe();
   }, []);
 
   // System User Authentication & Management Handlers
@@ -366,6 +396,54 @@ export default function App() {
     await updateSystemUser(activeSystemUser.id, { password: newPass });
   };
 
+  // Store Management Handlers (Create, Update, Delete stores)
+  const handleCreateStore = async (data: {
+    name: string;
+    tag: string;
+    description?: string;
+    colorKey?: string;
+    cmvTarget?: number;
+    cmvWarningThreshold?: number;
+  }) => {
+    const ownerId = activeSystemUser?.email || currentUser?.uid || 'admin@admin.com';
+    const created = await createStore({ ...data, ownerId });
+    setStores(getLocalStores());
+
+    const newTarget: StoreCmvTarget = {
+      storeId: created.id,
+      cmvTarget: data.cmvTarget ?? 28,
+      cmvWarningThreshold: data.cmvWarningThreshold ?? 33,
+    };
+    setStoreTargets((prev) => {
+      const updated = { ...prev, [created.id]: newTarget };
+      try {
+        localStorage.setItem(LOCAL_STORAGE_TARGETS_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+
+    return created;
+  };
+
+  const handleUpdateStore = async (
+    id: string,
+    updates: Partial<StoreInfo> & { colorKey?: string }
+  ) => {
+    await updateStore(id, updates);
+    setStores(getLocalStores());
+  };
+
+  const handleDeleteStore = async (id: string) => {
+    await deleteStore(id);
+    const remaining = getLocalStores();
+    setStores(remaining);
+    if (currentStoreId === id) {
+      setCurrentStoreId(remaining[0]?.id || 'all');
+    }
+  };
+
 
   // Available months collected from invoices + current month
   const availableMonths = useMemo(() => {
@@ -401,7 +479,7 @@ export default function App() {
     if (currentStoreId === 'all') {
       let totalStore = 0;
       let totalIfood = 0;
-      STORES.forEach((s) => {
+      stores.forEach((s) => {
         const k = `${s.id}_${selectedMonth}`;
         if (salesMap[k]) {
           totalStore += salesMap[k].storeSales || 0;
@@ -412,11 +490,11 @@ export default function App() {
     }
     const key = `${currentStoreId}_${selectedMonth}`;
     return salesMap[key] || { storeSales: 0, ifoodSales: 0 };
-  }, [currentStoreId, selectedMonth, salesMap]);
+  }, [currentStoreId, selectedMonth, salesMap, stores]);
 
   // Handle updating sales from CMV Panel
   const handleUpdateSales = async (storeSales: number, ifoodSales: number) => {
-    const targetStore = currentStoreId === 'all' ? 'botafogo' : currentStoreId;
+    const targetStore = currentStoreId === 'all' ? (stores[0]?.id || 'botafogo') : currentStoreId;
     const key = `${targetStore}_${selectedMonth}`;
 
     setSalesMap((prev) => {
@@ -432,21 +510,20 @@ export default function App() {
       return updated;
     });
 
-    if (currentUser) {
-      try {
-        const saleId = `${targetStore}_${selectedMonth}`;
-        const docRef = doc(db, 'monthly_sales', saleId);
-        await setDoc(docRef, sanitizePayload({
-          storeId: targetStore,
-          month: selectedMonth,
-          storeSales,
-          ifoodSales,
-          ownerId: currentUser.uid,
-          updatedAt: new Date().toISOString(),
-        }));
-      } catch (err) {
-        console.warn('Failed to save monthly sales:', err);
-      }
+    const ownerId = currentUser?.uid || activeSystemUser?.email || 'admin@admin.com';
+    try {
+      const saleId = `${targetStore}_${selectedMonth}`;
+      const docRef = doc(db, 'monthly_sales', saleId);
+      await setDoc(docRef, sanitizePayload({
+        storeId: targetStore,
+        month: selectedMonth,
+        storeSales,
+        ifoodSales,
+        ownerId,
+        updatedAt: new Date().toISOString(),
+      }));
+    } catch (err) {
+      console.warn('Failed to save monthly sales:', err);
     }
   };
 
@@ -459,20 +536,19 @@ export default function App() {
       // ignore
     }
 
-    if (currentUser) {
-      for (const [storeKey, targetObj] of Object.entries(newTargets)) {
-        try {
-          const docRef = doc(db, 'store_settings', storeKey);
-          await setDoc(docRef, sanitizePayload({
-            storeId: storeKey,
-            cmvTarget: targetObj.cmvTarget,
-            cmvWarningThreshold: targetObj.cmvWarningThreshold,
-            ownerId: currentUser.uid,
-            updatedAt: new Date().toISOString(),
-          }));
-        } catch (err) {
-          console.warn('Failed to save store setting to Firestore:', err);
-        }
+    const ownerId = currentUser?.uid || activeSystemUser?.email || 'admin@admin.com';
+    for (const [storeKey, targetObj] of Object.entries(newTargets)) {
+      try {
+        const docRef = doc(db, 'store_settings', storeKey);
+        await setDoc(docRef, sanitizePayload({
+          storeId: storeKey,
+          cmvTarget: targetObj.cmvTarget,
+          cmvWarningThreshold: targetObj.cmvWarningThreshold,
+          ownerId,
+          updatedAt: new Date().toISOString(),
+        }));
+      } catch (err) {
+        console.warn('Failed to save store setting to Firestore:', err);
       }
     }
   };
@@ -673,18 +749,20 @@ export default function App() {
       storeId: currentStoreId,
       selectedMonth,
       monthFilterMode,
-      userEmail: currentUser?.email || 'Usuário Local',
+      userEmail: currentUser?.email || activeSystemUser?.email || 'Usuário Local',
       storeSales: activeMonthSales.storeSales,
       ifoodSales: activeMonthSales.ifoodSales,
+      storesList: stores,
     });
   };
 
   // Export CSV Handler
   const handleExportCSV = () => {
-    exportToCSV(storeInvoices, currentStoreId, selectedMonth);
+    exportToCSV(storeInvoices, currentStoreId, selectedMonth, stores);
   };
 
-  const activeStoreObj = STORES.find((s) => s.id === currentStoreId);
+  const activeStoreObj = stores.find((s) => s.id === currentStoreId);
+  const canManageStores = !activeSystemUser || activeSystemUser.role !== 'gerente';
 
   return (
     <div className="min-h-screen bg-slate-100/90 text-slate-800 flex flex-col font-sans">
@@ -725,7 +803,7 @@ export default function App() {
                 onChange={(e) => {
                   if (activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all') {
                     if (e.target.value !== activeSystemUser.assignedStore) {
-                      alert(`Seu acesso de Gerente está atribuído à ${STORES.find(s => s.id === activeSystemUser.assignedStore)?.name || activeSystemUser.assignedStore}.`);
+                      alert(`Seu acesso de Gerente está atribuído à ${stores.find(s => s.id === activeSystemUser.assignedStore)?.name || activeSystemUser.assignedStore}.`);
                       return;
                     }
                   }
@@ -735,14 +813,15 @@ export default function App() {
               >
                 {activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all' ? (
                   <option value={activeSystemUser.assignedStore} className="bg-slate-900 text-white font-semibold">
-                    {STORES.find(s => s.id === activeSystemUser.assignedStore)?.name} (Sua Loja)
+                    {stores.find(s => s.id === activeSystemUser.assignedStore)?.name || activeSystemUser.assignedStore} (Sua Loja)
                   </option>
                 ) : (
                   <>
-                    <option value="botafogo" className="bg-slate-900 text-white font-semibold">Loja Botafogo</option>
-                    <option value="boulevard" className="bg-slate-900 text-white font-semibold">Loja Boulevard</option>
-                    <option value="americas" className="bg-slate-900 text-white font-semibold">Loja Américas</option>
-                    <option value="urca" className="bg-slate-900 text-white font-semibold">Loja Urca</option>
+                    {stores.map((s) => (
+                      <option key={s.id} value={s.id} className="bg-slate-900 text-white font-semibold">
+                        {s.name}
+                      </option>
+                    ))}
                     <option value="all" className="bg-slate-900 text-emerald-300 font-bold">Todas as Lojas (Consolidado)</option>
                   </>
                 )}
@@ -853,7 +932,7 @@ export default function App() {
               Alternar Loja:
             </span>
 
-            {STORES.map((s) => {
+            {stores.map((s) => {
               const isAssigned = activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all';
               const isLockedForGerente = isAssigned && activeSystemUser.assignedStore !== s.id;
               const isActive = currentStoreId === s.id;
@@ -863,7 +942,7 @@ export default function App() {
                   key={s.id}
                   onClick={() => {
                     if (isLockedForGerente) {
-                      alert(`Seu acesso de Gerente está restrito à Loja ${STORES.find(store => store.id === activeSystemUser.assignedStore)?.name}.`);
+                      alert(`Seu acesso de Gerente está restrito à ${stores.find(store => store.id === activeSystemUser.assignedStore)?.name || activeSystemUser.assignedStore}.`);
                       return;
                     }
                     setCurrentStoreId(s.id);
@@ -901,19 +980,31 @@ export default function App() {
                 <span>Todas as Lojas (Consolidado)</span>
               </button>
             )}
+
+            {/* Create / Manage Stores Button */}
+            {canManageStores && (
+              <button
+                onClick={() => setIsStoreManagementModalOpen(true)}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 bg-emerald-900/70 hover:bg-emerald-700 text-emerald-200 hover:text-white border border-emerald-500/50 shadow-xs"
+                title="Criar nova loja ou editar lojas existentes"
+              >
+                <Store className="w-3.5 h-3.5" />
+                <span>+ Nova Loja</span>
+              </button>
+            )}
           </div>
 
           <div className="text-[11px] text-slate-400 hidden lg:flex items-center gap-2 shrink-0">
             {activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all' && (
               <span className="bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 border border-amber-500/30">
                 <Lock className="w-3 h-3" />
-                Acesso Gerente Loja {STORES.find(s => s.id === activeSystemUser.assignedStore)?.tag}
+                Acesso Gerente {stores.find(s => s.id === activeSystemUser.assignedStore)?.tag || activeSystemUser.assignedStore}
               </span>
             )}
             <span>
               Visualizando:{' '}
               <strong className="text-emerald-300">
-                {currentStoreId === 'all' ? 'Todas as 4 Lojas' : activeStoreObj?.name}
+                {currentStoreId === 'all' ? `Todas as ${stores.length} Lojas` : activeStoreObj?.name}
               </strong>
             </span>
           </div>
@@ -973,6 +1064,7 @@ export default function App() {
         {/* 5. CMV & CMV FINANCEIRO PANEL (LOJA + IFOOD SALES + CUSTOMIZABLE STORE TARGETS) */}
         <CmvPanel
           invoices={storeInvoices}
+          stores={stores}
           currentStoreId={currentStoreId}
           selectedMonth={selectedMonth}
           storeSales={activeMonthSales.storeSales}
@@ -985,6 +1077,7 @@ export default function App() {
         {/* 6. EXCEL SPREADSHEET (TABLE GRID, INLINE EDIT, STORE TABS, FILTERS & STATUS BAR) */}
         <ExcelSpreadsheet
           invoices={storeInvoices}
+          stores={stores}
           currentStoreId={currentStoreId}
           onStoreChange={setCurrentStoreId}
           onAddInvoice={() => {
@@ -1002,6 +1095,11 @@ export default function App() {
           onExportPDF={handleExportPDF}
           onExportCSV={handleExportCSV}
           statusFilter={statusFilter}
+          lockedStoreId={
+            activeSystemUser?.role === 'gerente' && activeSystemUser.assignedStore !== 'all'
+              ? activeSystemUser.assignedStore
+              : null
+          }
         />
       </main>
 
@@ -1011,7 +1109,8 @@ export default function App() {
         isOpen={isScannerModalOpen}
         onClose={() => setIsScannerModalOpen(false)}
         onBarcodeCaptured={handleBarcodeCaptured}
-        currentStoreId={currentStoreId === 'all' ? 'botafogo' : currentStoreId}
+        currentStoreId={currentStoreId === 'all' ? (stores[0]?.id || 'botafogo') : currentStoreId}
+        stores={stores}
         allInvoices={invoices}
       />
 
@@ -1024,7 +1123,8 @@ export default function App() {
         }}
         onSave={handleSaveInvoice}
         invoiceToEdit={invoiceToEdit}
-        defaultStoreId={currentStoreId === 'all' ? 'botafogo' : currentStoreId}
+        defaultStoreId={currentStoreId === 'all' ? (stores[0]?.id || 'botafogo') : currentStoreId}
+        stores={stores}
         allInvoices={invoices}
         onOpenBarcodeScanner={() => setIsScannerModalOpen(true)}
         scannedCodeBuffer={scannedCodeBuffer}
@@ -1036,7 +1136,8 @@ export default function App() {
         isOpen={isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
         onImport={handleBulkImportInvoices}
-        defaultStoreId={currentStoreId === 'all' ? 'botafogo' : currentStoreId}
+        defaultStoreId={currentStoreId === 'all' ? (stores[0]?.id || 'botafogo') : currentStoreId}
+        stores={stores}
         existingInvoices={invoices}
       />
 
@@ -1054,10 +1155,24 @@ export default function App() {
         isOpen={isUserManagementModalOpen}
         onClose={() => setIsUserManagementModalOpen(false)}
         users={systemUsers}
+        stores={stores}
         currentUserId={activeSystemUser?.id || ''}
         onCreateUser={handleCreateNewUser}
         onUpdateUser={handleUpdateUser}
         onDeleteUser={handleDeleteUser}
+      />
+
+      {/* Store Management Modal (Create, edit, and delete stores) */}
+      <StoreManagementModal
+        isOpen={isStoreManagementModalOpen}
+        onClose={() => setIsStoreManagementModalOpen(false)}
+        stores={stores}
+        invoices={invoices}
+        storeTargets={storeTargets}
+        onCreateStore={handleCreateStore}
+        onUpdateStore={handleUpdateStore}
+        onDeleteStore={handleDeleteStore}
+        onSelectStore={(id) => setCurrentStoreId(id)}
       />
 
       {/* Change Password Modal (Current user can update their password, e.g. change 123456) */}

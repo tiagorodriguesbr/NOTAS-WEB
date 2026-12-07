@@ -1,6 +1,6 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Invoice, StoreId, STORES, MonthFilterMode } from '../types';
+import { Invoice, StoreId, STORES, StoreInfo, MonthFilterMode } from '../types';
 import { formatCurrencyBRL, formatDateBR, getMonthYearLabel, getEffectiveStatus } from './formatters';
 
 interface ExportReportOptions {
@@ -11,6 +11,7 @@ interface ExportReportOptions {
   userEmail?: string | null;
   storeSales?: number;
   ifoodSales?: number;
+  storesList?: StoreInfo[];
 }
 
 export function generateInvoiceReportPDF({
@@ -21,6 +22,7 @@ export function generateInvoiceReportPDF({
   userEmail,
   storeSales = 0,
   ifoodSales = 0,
+  storesList = STORES,
 }: ExportReportOptions) {
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -28,7 +30,7 @@ export function generateInvoiceReportPDF({
     format: 'a4',
   });
 
-  const storeInfo = STORES.find((s) => s.id === storeId);
+  const storeInfo = storesList.find((s) => s.id === storeId);
   const storeTitle = storeId === 'all' ? 'TODAS AS LOJAS (CONSOLIDADO)' : (storeInfo?.name.toUpperCase() || 'LOJA');
   const monthLabel = getMonthYearLabel(selectedMonth);
   const modeLabel =
@@ -122,7 +124,7 @@ export function generateInvoiceReportPDF({
     if (effStatus === 'pago') statusText = 'PAGO';
     if (effStatus === 'vencido') statusText = 'VENCIDO';
 
-    const storeTag = STORES.find((s) => s.id === inv.storeId)?.tag || inv.storeId;
+    const storeTag = storesList.find((s) => s.id === inv.storeId)?.tag || inv.storeId;
 
     return [
       String(idx + 1),
@@ -222,7 +224,7 @@ export function generateInvoiceReportPDF({
   doc.save(filename);
 }
 
-export function exportToCSV(invoices: Invoice[], storeId: string, month: string) {
+export function exportToCSV(invoices: Invoice[], storeId: string, month: string, storesList: StoreInfo[] = STORES) {
   const headers = [
     'Loja',
     'Numero da Nota',
@@ -237,7 +239,7 @@ export function exportToCSV(invoices: Invoice[], storeId: string, month: string)
   ];
 
   const rows = invoices.map((inv) => {
-    const store = STORES.find((s) => s.id === inv.storeId)?.name || inv.storeId;
+    const store = storesList.find((s) => s.id === inv.storeId)?.name || inv.storeId;
     return [
       `"${store}"`,
       `"${inv.invoiceCode || ''}"`,

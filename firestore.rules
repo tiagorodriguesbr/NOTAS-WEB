@@ -23,7 +23,7 @@ service cloud.firestore {
     }
 
     function isValidStoreId(storeId) {
-      return storeId in ['botafogo', 'boulevard', 'americas', 'urca'];
+      return isValidId(storeId);
     }
 
     function isValidStatus(status) {
@@ -63,12 +63,16 @@ service cloud.firestore {
       return data.email is string && data.email.size() > 0 && data.email.size() <= 120
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
         && data.role in ['admin', 'dono', 'gerente']
-        && data.assignedStore in ['all', 'botafogo', 'boulevard', 'americas', 'urca'];
+        && data.assignedStore is string && isValidId(data.assignedStore);
     }
 
     // Test connection endpoint
     match /test/connection {
       allow read: if true;
+    }
+
+    match /stores/{storeId} {
+      allow read, write: if true;
     }
 
     match /invoices/{invoiceId} {

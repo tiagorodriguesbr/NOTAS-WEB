@@ -1,5 +1,57 @@
 {
   "entities": {
+    "Store": {
+      "title": "Store",
+      "description": "Store / branch unit managed in the fiscal spreadsheet.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique slug identifier for the store"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of the store"
+        },
+        "tag": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Short uppercase tag for the store"
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Tailwind border/text/bg classes"
+        },
+        "badgeBg": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Badge background class"
+        },
+        "badgeText": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Badge text color class"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Store location description"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": ["id", "name", "tag"]
+    },
     "Invoice": {
       "title": "Invoice",
       "description": "Supplier purchase invoice (Nota Fiscal) registered for a store.",
@@ -7,7 +59,8 @@
       "properties": {
         "storeId": {
           "type": "string",
-          "enum": ["botafogo", "boulevard", "americas", "urca"],
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Store location where the invoice belongs"
         },
         "invoiceCode": {
@@ -87,7 +140,8 @@
       "properties": {
         "storeId": {
           "type": "string",
-          "enum": ["botafogo", "boulevard", "americas", "urca"],
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Store location"
         },
         "month": {
@@ -128,7 +182,8 @@
       "properties": {
         "storeId": {
           "type": "string",
-          "enum": ["botafogo", "boulevard", "americas", "urca"],
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Store location"
         },
         "cmvTarget": {
@@ -176,8 +231,8 @@
         },
         "assignedStore": {
           "type": "string",
-          "enum": ["all", "botafogo", "boulevard", "americas", "urca"],
-          "description": "Store assignment"
+          "maxLength": 64,
+          "description": "Store assignment ('all' or store ID)"
         },
         "password": {
           "type": "string",
@@ -201,6 +256,10 @@
     }
   },
   "firestore": {
+    "/stores/{storeId}": {
+      "schema": "Store",
+      "description": "Dynamic stores / branches created and managed in the system"
+    },
     "/invoices/{invoiceId}": {
       "schema": "Invoice",
       "description": "Purchased supplier invoices partitioned by store and protected by ownerId"

@@ -2,13 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, QrCode, Keyboard, X, AlertTriangle, CheckCircle, Volume2 } from 'lucide-react';
 import { playBeep, parseScannedBarcode, checkDuplicateBarcode } from '../utils/barcode';
-import { Invoice, StoreId, STORES } from '../types';
+import { Invoice, StoreId, StoreInfo } from '../types';
 
 interface BarcodeScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onBarcodeCaptured: (barcode: string, extraData?: { detectedInvoiceCode?: string; detectedAmount?: number; detectedDueDate?: string }) => void;
   currentStoreId: StoreId;
+  stores: StoreInfo[];
   allInvoices: Invoice[];
 }
 
@@ -17,6 +18,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   onClose,
   onBarcodeCaptured,
   currentStoreId,
+  stores,
   allInvoices,
 }) => {
   const [activeTab, setActiveTab] = useState<'camera' | 'usb'>('usb');
@@ -95,7 +97,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   const handleCapturedCode = (rawCode: string) => {
     const parsed = parseScannedBarcode(rawCode);
-    const dupCheck = checkDuplicateBarcode(parsed.normalized, currentStoreId, allInvoices);
+    const dupCheck = checkDuplicateBarcode(parsed.normalized, currentStoreId, allInvoices, undefined, stores);
 
     if (dupCheck.isDuplicate) {
       playBeep('warning');
@@ -131,7 +133,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   if (!isOpen) return null;
 
-  const currentStore = STORES.find((s) => s.id === currentStoreId);
+  const currentStore = stores.find((s) => s.id === currentStoreId);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
