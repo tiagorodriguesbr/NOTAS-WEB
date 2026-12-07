@@ -13,6 +13,7 @@ import {
   MapPin,
   Palette,
   Target,
+  RefreshCw,
 } from 'lucide-react';
 import {
   StoreInfo,
@@ -43,6 +44,13 @@ interface StoreManagementModalProps {
   onDeleteStore: (id: string) => Promise<void>;
   onSelectStore?: (id: string) => void;
   firebaseConnected?: boolean | null;
+  onSyncStoresNow?: () => Promise<{
+    ok: boolean;
+    syncedCount: number;
+    projectId: string;
+    databaseId: string;
+    error?: string;
+  }>;
 }
 
 export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
@@ -56,6 +64,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
   onDeleteStore,
   onSelectStore,
   firebaseConnected,
+  onSyncStoresNow,
 }) => {
   // Create form state
   const [name, setName] = useState('');
@@ -66,6 +75,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
   const [cmvTarget, setCmvTarget] = useState('28');
   const [cmvWarningThreshold, setCmvWarningThreshold] = useState('33');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
 
   // Edit store state
@@ -419,21 +429,53 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
                   {stores.length}
                 </span>
               </h3>
-              <span
-                className={`text-[11px] font-medium ${
-                  firebaseConnected === true
-                    ? 'text-emerald-600'
+              <div className="flex items-center gap-2">
+                <span
+                  className={`text-[11px] font-medium ${
+                    firebaseConnected === true
+                      ? 'text-emerald-600'
+                      : firebaseConnected === false
+                      ? 'text-amber-600'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {firebaseConnected === true
+                    ? 'Sincronizado via Firebase'
                     : firebaseConnected === false
-                    ? 'text-amber-600'
-                    : 'text-slate-400'
-                }`}
-              >
-                {firebaseConnected === true
-                  ? 'Sincronizado via Firebase'
-                  : firebaseConnected === false
-                  ? 'Modo Local (Sem Sync)'
-                  : 'Conectando Firebase...'}
-              </span>
+                    ? 'Modo Local (Sem Sync)'
+                    : 'Conectando Firebase...'}
+                </span>
+                {onSyncStoresNow && (
+                  <button
+                    type="button"
+                    disabled={isSyncingNow}
+                    onClick={async () => {
+                      setIsSyncingNow(true);
+                      try {
+                        const res = await onSyncStoresNow();
+                        if (res.ok) {
+                          setFeedback({
+                            type: 'success',
+                            message: `${res.syncedCount} loja(s) sincronizada(s) com sucesso no Firebase (Projeto: ${res.projectId} | Banco: ${res.databaseId}).`,
+                          });
+                        } else {
+                          setFeedback({
+                            type: 'error',
+                            message: `Falha ao gravar no Firebase (Projeto: ${res.projectId} | Banco: ${res.databaseId}): ${res.error || 'Erro desconhecido'}`,
+                          });
+                        }
+                      } finally {
+                        setIsSyncingNow(false);
+                      }
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="Forçar envio das lojas deste navegador para o Firebase"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSyncingNow ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingNow ? 'Sincronizando...' : 'Sincronizar Agora'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="space-y-2.5 max-h-[400px] overflow-y-auto pr-1">

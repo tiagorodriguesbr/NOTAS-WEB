@@ -61,6 +61,7 @@ import {
   createStore,
   updateStore,
   deleteStore,
+  syncStoresNow,
 } from './services/stores';
 import {
   Invoice,
@@ -254,8 +255,36 @@ export default function App() {
             }
           }
         }
+        const storedSales = localStorage.getItem(LOCAL_STORAGE_SALES_KEY);
+        if (storedSales) {
+          const parsedSales = JSON.parse(storedSales) as Record<
+            string,
+            { storeSales: number; ifoodSales: number }
+          >;
+          for (const [saleKey, saleVal] of Object.entries(parsedSales || {})) {
+            const sepIdx = saleKey.lastIndexOf('_');
+            if (sepIdx > 0 && saleVal) {
+              const storeId = saleKey.slice(0, sepIdx);
+              const month = saleKey.slice(sepIdx + 1);
+              if (/^\d{4}-\d{2}$/.test(month)) {
+                await setDoc(
+                  doc(db, 'monthly_sales', saleKey),
+                  sanitizePayload({
+                    storeId,
+                    month,
+                    storeSales: Number(saleVal.storeSales) || 0,
+                    ifoodSales: Number(saleVal.ifoodSales) || 0,
+                    ownerId,
+                    updatedAt: new Date().toISOString(),
+                  }),
+                  { merge: true }
+                );
+              }
+            }
+          }
+        }
       } catch {
-        // Ignore offline target sync errors
+        // Ignore offline target/sales sync errors
       }
     };
 
@@ -1234,6 +1263,12 @@ export default function App() {
         onDeleteStore={handleDeleteStore}
         onSelectStore={(id) => setCurrentStoreId(id)}
         firebaseConnected={firebaseConnected}
+        onSyncStoresNow={async () => {
+          const res = await syncStoresNow();
+          setFirebaseConnected(res.ok);
+          setStores(getLocalStores());
+          return res;
+        }}
       />
 
       {/* Change Password Modal (Current user can update their password, e.g. change 123456) */}

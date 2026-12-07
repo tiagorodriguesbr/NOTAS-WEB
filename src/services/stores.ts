@@ -6,6 +6,7 @@ import {
   deleteDoc,
   updateDoc,
   onSnapshot,
+  firebaseTargetInfo,
 } from './firebase';
 import { getDocs } from 'firebase/firestore';
 import {
@@ -559,5 +560,63 @@ export async function deleteStore(id: string): Promise<boolean> {
   } catch (err) {
     console.warn('Failed to delete store from Firestore (queued for retry):', err);
     return false;
+  }
+}
+
+export async function syncStoresNow(): Promise<{
+  ok: boolean;
+  syncedCount: number;
+  projectId: string;
+  databaseId: string;
+  error?: string;
+}> {
+  const localStores = getLocalStores();
+  const deletedIds = getDeletedStoreIds();
+  let syncedCount = 0;
+
+  try {
+    const now = new Date().toISOString();
+    const updatedLocal: StoreInfo[] = [];
+
+    for (const store of localStores) {
+      if (deletedIds.includes(store.id)) continue;
+      const payload: StoreInfo = {
+        ...store,
+        createdAt: store.createdAt || now,
+        updatedAt: store.updatedAt || now,
+      };
+      await setDoc(doc(db, 'stores', store.id), toFirestoreStorePayload(payload), {
+        merge: true,
+      });
+      updatedLocal.push({
+        ...payload,
+        pendingSync: false,
+        syncedToCloud: true,
+      });
+      syncedCount++;
+    }
+
+    for (const delId of deletedIds) {
+      await deleteDoc(doc(db, 'stores', delId));
+    }
+    saveDeletedStoreIds([]);
+    if (updatedLocal.length > 0) {
+      saveLocalStores(sortStores(updatedLocal));
+    }
+
+    return {
+      ok: true,
+      syncedCount,
+      projectId: firebaseTargetInfo.projectId,
+      databaseId: firebaseTargetInfo.databaseId,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      syncedCount,
+      projectId: firebaseTargetInfo.projectId,
+      databaseId: firebaseTargetInfo.databaseId,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

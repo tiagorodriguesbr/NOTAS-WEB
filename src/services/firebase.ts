@@ -23,15 +23,43 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+const STOCKCREPELOCKS_CONFIG = {
+  apiKey: "AIzaSyDI6VR6Sk0z8eJxgAg_9mo7BAbzwBa5Z08",
+  authDomain: "stockcrepelocks.firebaseapp.com",
+  databaseURL: "https://stockcrepelocks-default-rtdb.firebaseio.com",
+  projectId: "stockcrepelocks",
+  storageBucket: "stockcrepelocks.firebasestorage.app",
+  messagingSenderId: "297475436397",
+  appId: "1:297475436397:web:12cba057765a357d46b464",
+  measurementId: "G-8XZHYS3Y2C",
+  firestoreDatabaseId: "(default)",
+};
+
+const isProductionHostingDomain =
+  typeof window !== 'undefined' &&
+  [
+    'crepelocks-boletos.web.app',
+    'crepelocks-boletos.firebaseapp.com',
+    'stockcrepelocks.web.app',
+    'stockcrepelocks.firebaseapp.com',
+  ].includes(window.location.hostname);
+
+const activeConfig = isProductionHostingDomain ? STOCKCREPELOCKS_CONFIG : firebaseConfig;
+
 // Initialize Firebase
-export const app = !getApps().length ? initializeApp(firebaseConfig) : getApps()[0];
+export const app = !getApps().length ? initializeApp(activeConfig) : getApps()[0];
 
 // Export Firestore with explicit database ID if defined for its project, or default database
-const dbId = firebaseConfig.firestoreDatabaseId;
+const dbId = activeConfig.firestoreDatabaseId;
 const shouldUseExplicitDbId =
   Boolean(dbId) &&
   dbId !== '(default)' &&
-  (!dbId.startsWith('ai-studio-') || firebaseConfig.projectId === 'coastal-plate-llxdt');
+  (!dbId.startsWith('ai-studio-') || activeConfig.projectId === 'coastal-plate-llxdt');
+
+export const firebaseTargetInfo = {
+  projectId: activeConfig.projectId || '(desconhecido)',
+  databaseId: shouldUseExplicitDbId ? dbId : '(default)',
+};
 
 export const db = shouldUseExplicitDbId
   ? getFirestore(app, dbId)
@@ -86,15 +114,17 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
+export let lastConnectionError: string | null = null;
+
 // Test connection as required by Firebase skill
 export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    lastConnectionError = null;
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firebase client appears offline.');
-    }
+    lastConnectionError = error instanceof Error ? error.message : String(error);
+    console.warn('Firebase connection check failed:', lastConnectionError);
     return false;
   }
 }
