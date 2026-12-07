@@ -111,10 +111,12 @@ export function subscribeStores(
 
   const unsubscribe = onSnapshot(
     storesRef,
-    (snapshot) => {
+    async (snapshot) => {
       if (!snapshot.empty) {
         const list: StoreInfo[] = [];
+        const remoteIds = new Set<string>();
         snapshot.forEach((docSnap) => {
+          remoteIds.add(docSnap.id);
           const data = docSnap.data();
           list.push({
             id: docSnap.id,
@@ -128,6 +130,20 @@ export function subscribeStores(
             updatedAt: data.updatedAt,
           });
         });
+
+        // Keep any locally created stores that haven't finished syncing to Firestore yet
+        const localPending = getLocalStores().filter(
+          (s) => s.pendingSync && !remoteIds.has(s.id)
+        );
+        for (const pending of localPending) {
+          list.push(pending);
+          try {
+            const { pendingSync: _ignore, ...toSave } = pending;
+            await setDoc(doc(db, 'stores', pending.id), cleanData(toSave));
+          } catch {
+            // Keep pendingSync for next retry
+          }
+        }
 
         // Sort so default order appears first, then creation date
         const defaultOrder = DEFAULT_STORES.map((s) => s.id);
@@ -203,15 +219,18 @@ export async function createStore(data: {
     updatedAt: now,
   };
 
-  const updated = [...currentStores, newStore];
-  saveLocalStores(updated);
-
+  let syncedToFirestore = false;
   // Persist store document to Firestore
   try {
     await setDoc(doc(db, 'stores', newId), cleanData(newStore));
+    syncedToFirestore = true;
   } catch (err) {
-    console.warn('Failed to create store in Firestore (saved locally):', err);
+    console.warn('Failed to create store in Firestore (saved locally with pendingSync):', err);
   }
+
+  const storeToCache: StoreInfo = syncedToFirestore ? newStore : { ...newStore, pendingSync: true };
+  const updated = [...currentStores, storeToCache];
+  saveLocalStores(updated);
 
   // Persist initial CMV target for the new store if provided
   const targetVal = data.cmvTarget ?? DEFAULT_STORE_TARGETS.botafogo.cmvTarget;

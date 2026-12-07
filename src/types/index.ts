@@ -10,6 +10,7 @@ export interface StoreInfo {
   description: string;
   createdAt?: string;
   updatedAt?: string;
+  pendingSync?: boolean;
 }
 
 export interface StoreColorPreset {

@@ -9,17 +9,14 @@ import {
   AlertCircle,
   Sparkles,
   Eye,
-  EyeOff,
-  UserCheck
+  EyeOff
 } from 'lucide-react';
-import { SystemUser } from '../types';
 
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLogin: (email: string, pass: string) => Promise<void>;
   onGoogleLogin?: () => void;
-  availableUsers: SystemUser[];
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
@@ -27,7 +24,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onClose,
   onLogin,
   onGoogleLogin,
-  availableUsers,
 }) => {
   const [email, setEmail] = useState('admin@admin.com');
   const [password, setPassword] = useState('123456');
@@ -189,44 +185,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               <span>{isLoading ? 'Autenticando...' : 'Entrar no Sistema'}</span>
             </button>
           </form>
-
-          {/* Quick list of registered accounts for easy selection */}
-          {availableUsers.length > 1 && (
-            <div className="mt-3 pt-3 border-t border-slate-100">
-              <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1">
-                <UserCheck className="w-3.5 h-3.5 text-slate-400" />
-                Contas cadastradas no sistema ({availableUsers.length}):
-              </p>
-              <div className="max-h-24 overflow-y-auto space-y-1.5 pr-1 scrollbar-thin">
-                {availableUsers.map((u) => (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => {
-                      setEmail(u.email);
-                      setPassword(u.password || '');
-                    }}
-                    className="w-full text-left p-1.5 rounded-lg text-xs bg-slate-50 hover:bg-slate-100 border border-slate-200/80 flex items-center justify-between transition-colors cursor-pointer"
-                  >
-                    <span className="font-medium text-slate-700 truncate">
-                      {u.name} ({u.email})
-                    </span>
-                    <span
-                      className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${
-                        u.role === 'admin'
-                          ? 'bg-rose-100 text-rose-800'
-                          : u.role === 'dono'
-                          ? 'bg-blue-100 text-blue-800'
-                          : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      {u.role}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Google Login Option */}
           {onGoogleLogin && (
