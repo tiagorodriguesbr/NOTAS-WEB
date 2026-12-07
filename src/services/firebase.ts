@@ -23,7 +23,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const STOCKCREPELOCKS_CONFIG = {
+export const STOCKCREPELOCKS_CONFIG = {
   apiKey: "AIzaSyDI6VR6Sk0z8eJxgAg_9mo7BAbzwBa5Z08",
   authDomain: "stockcrepelocks.firebaseapp.com",
   databaseURL: "https://stockcrepelocks-default-rtdb.firebaseio.com",
@@ -35,7 +35,7 @@ const STOCKCREPELOCKS_CONFIG = {
   firestoreDatabaseId: "(default)",
 };
 
-const isProductionHostingDomain =
+export const isProductionHostingDomain =
   typeof window !== 'undefined' &&
   [
     'crepelocks-boletos.web.app',

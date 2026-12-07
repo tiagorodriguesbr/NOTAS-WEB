@@ -14,6 +14,7 @@ import {
   Palette,
   Target,
   RefreshCw,
+  Database,
 } from 'lucide-react';
 import {
   StoreInfo,
@@ -22,6 +23,7 @@ import {
   StoreCmvTarget,
   DEFAULT_STORE_TARGETS,
 } from '../types';
+import { getStoreSyncDiagnostic } from '../services/stores';
 
 interface StoreManagementModalProps {
   isOpen: boolean;
@@ -51,6 +53,18 @@ interface StoreManagementModalProps {
     databaseId: string;
     error?: string;
   }>;
+  onMigrateAllData?: () => Promise<{
+    ok: boolean;
+    counts: {
+      invoices: number;
+      monthly_sales: number;
+      store_settings: number;
+      system_users: number;
+      stores: number;
+    };
+    totalSourceInvoices: number;
+    error?: string;
+  }>;
 }
 
 export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
@@ -65,6 +79,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
   onSelectStore,
   firebaseConnected,
   onSyncStoresNow,
+  onMigrateAllData,
 }) => {
   // Create form state
   const [name, setName] = useState('');
@@ -76,6 +91,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
   const [cmvWarningThreshold, setCmvWarningThreshold] = useState('33');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSyncingNow, setIsSyncingNow] = useState(false);
+  const [isMigratingAll, setIsMigratingAll] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'warning' | 'error'; message: string } | null>(null);
 
   // Edit store state
@@ -135,9 +151,10 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
       });
 
       if (created.pendingSync) {
+        const diag = getStoreSyncDiagnostic();
         setFeedback({
           type: 'warning',
-          message: `Loja "${created.name}" (${created.tag}) salva apenas neste navegador (Modo Local). Para aparecer no celular e em abas anônimas, verifique se o topo mostra "Firebase Conectado".`,
+          message: `Loja "${created.name}" (${created.tag}) salva apenas localmente (Projeto: ${diag.projectId} | Banco: ${diag.databaseId}${diag.lastError ? ` | Erro: ${diag.lastError}` : ''}).`,
         });
       } else {
         setFeedback({
@@ -188,9 +205,10 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
       if (synced) {
         setFeedback({ type: 'success', message: 'Dados da loja atualizados e sincronizados no Firebase!' });
       } else {
+        const diag = getStoreSyncDiagnostic();
         setFeedback({
           type: 'warning',
-          message: 'Alteração salva localmente. Aguardando conexão com o Firebase para sincronizar entre dispositivos.',
+          message: `Alteração salva localmente. Aguardando conexão com o Firebase (Projeto: ${diag.projectId} | Banco: ${diag.databaseId}${diag.lastError ? ` | Erro: ${diag.lastError}` : ''}).`,
         });
       }
     } catch (err) {
@@ -473,6 +491,36 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
                   >
                     <RefreshCw className={`w-3 h-3 ${isSyncingNow ? 'animate-spin' : ''}`} />
                     <span>{isSyncingNow ? 'Sincronizando...' : 'Sincronizar Agora'}</span>
+                  </button>
+                )}
+                {onMigrateAllData && (
+                  <button
+                    type="button"
+                    disabled={isMigratingAll}
+                    onClick={async () => {
+                      setIsMigratingAll(true);
+                      try {
+                        const res = await onMigrateAllData();
+                        if (res.ok) {
+                          setFeedback({
+                            type: 'success',
+                            message: `Dados migrados para stockcrepelocks! Copiados: ${res.counts.invoices} notas, ${res.counts.stores} lojas, ${res.counts.monthly_sales} vendas, ${res.counts.store_settings} metas e ${res.counts.system_users} usuários.`,
+                          });
+                        } else {
+                          setFeedback({
+                            type: 'error',
+                            message: `Erro ao migrar dados: ${res.error || 'Erro desconhecido'}`,
+                          });
+                        }
+                      } finally {
+                        setIsMigratingAll(false);
+                      }
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300 rounded-lg flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="Copiar notas, vendas, metas, usuários e lojas do banco anterior para stockcrepelocks"
+                  >
+                    <Database className={`w-3 h-3 ${isMigratingAll ? 'animate-pulse' : ''}`} />
+                    <span>{isMigratingAll ? 'Migrando...' : 'Migrar Dados'}</span>
                   </button>
                 )}
               </div>

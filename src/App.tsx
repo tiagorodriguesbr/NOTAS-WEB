@@ -22,6 +22,7 @@ import {
   UserCheck,
   Lock,
   Store,
+  Database,
 } from 'lucide-react';
 import {
   auth,
@@ -42,7 +43,9 @@ import {
   onSnapshot,
   query,
   where,
+  isProductionHostingDomain,
 } from './services/firebase';
+import { migrateLegacyDataToStockcrepelocks } from './services/migration';
 import {
   initSystemAuth,
   subscribeUsers,
@@ -113,6 +116,8 @@ export default function App() {
   // Invoices state
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [isLoadingInvoices, setIsLoadingInvoices] = useState(true);
+  const [isMigratingLegacy, setIsMigratingLegacy] = useState(false);
+  const [restoreNotice, setRestoreNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Monthly Sales state: key = `${storeId}_${month}`
   const [salesMap, setSalesMap] = useState<Record<string, { storeSales: number; ifoodSales: number }>>({});
@@ -369,6 +374,17 @@ export default function App() {
 
         if (list.length > 0 || localPending.length > 0) {
           setInvoices([...localPending, ...list]);
+        } else if (
+          isProductionHostingDomain &&
+          !snapshot.metadata.fromCache &&
+          localStorage.getItem('stockcrepelocks_migrated_v1') !== 'true'
+        ) {
+          localStorage.setItem('stockcrepelocks_migrated_v1', 'true');
+          migrateLegacyDataToStockcrepelocks().then((res) => {
+            if (!res.ok) {
+              localStorage.removeItem('stockcrepelocks_migrated_v1');
+            }
+          });
         }
         setIsLoadingInvoices(false);
       },
@@ -380,6 +396,28 @@ export default function App() {
 
     return () => unsubscribe();
   }, []);
+
+  const handleRestoreLegacyData = async () => {
+    setIsMigratingLegacy(true);
+    setRestoreNotice(null);
+    try {
+      const res = await migrateLegacyDataToStockcrepelocks(invoices);
+      if (res.ok) {
+        localStorage.setItem('stockcrepelocks_migrated_v1', 'true');
+        setRestoreNotice({
+          type: 'success',
+          message: `Restauração concluída! Copiados para stockcrepelocks: ${res.counts.invoices} nota(s), ${res.counts.stores} loja(s), ${res.counts.monthly_sales} venda(s), ${res.counts.store_settings} meta(s) e ${res.counts.system_users} usuário(s).`,
+        });
+      } else {
+        setRestoreNotice({
+          type: 'error',
+          message: `Não foi possível restaurar automaticamente: ${res.error}`,
+        });
+      }
+    } finally {
+      setIsMigratingLegacy(false);
+    }
+  };
 
   // 5. Real-time Firestore sync for monthly sales
   useEffect(() => {
@@ -1104,6 +1142,23 @@ export default function App() {
 
       {/* 3. MAIN CONTAINER */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-4">
+        {restoreNotice && (
+          <div
+            className={`rounded-xl px-4 py-3 text-xs font-semibold border flex items-center justify-between gap-3 ${
+              restoreNotice.type === 'success'
+                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                : 'bg-rose-50 text-rose-900 border-rose-200'
+            }`}
+          >
+            <span>{restoreNotice.message}</span>
+            <button
+              onClick={() => setRestoreNotice(null)}
+              className="underline text-[11px] shrink-0 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
         {/* Helper Banner when database is empty */}
         {!isLoadingInvoices && invoices.length === 0 && (
           <div className="bg-linear-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
@@ -1120,7 +1175,15 @@ export default function App() {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+              <button
+                onClick={handleRestoreLegacyData}
+                disabled={isMigratingLegacy}
+                className="w-full sm:w-auto px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Database className={`w-3.5 h-3.5 ${isMigratingLegacy ? 'animate-pulse' : ''}`} />
+                {isMigratingLegacy ? 'Restaurando Dados...' : 'Restaurar Dados Anteriores'}
+              </button>
               <button
                 onClick={() => setIsImportModalOpen(true)}
                 className="w-full sm:w-auto px-3.5 py-2 bg-white hover:bg-slate-50 text-emerald-900 border border-emerald-300 text-xs font-bold rounded-lg shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
@@ -1269,6 +1332,7 @@ export default function App() {
           setStores(getLocalStores());
           return res;
         }}
+        onMigrateAllData={() => migrateLegacyDataToStockcrepelocks(invoices)}
       />
 
       {/* Change Password Modal (Current user can update their password, e.g. change 123456) */}

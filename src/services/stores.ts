@@ -20,6 +20,20 @@ const STORES_STORAGE_KEY = 'stockcrepelocks_stores_v1';
 const DELETED_STORES_KEY = 'stockcrepelocks_deleted_stores_v1';
 const DEFAULT_STORE_IDS = new Set(DEFAULT_STORES.map((s) => s.id));
 
+let lastStoreSyncError: string | null = null;
+
+export function getStoreSyncDiagnostic(): {
+  projectId: string;
+  databaseId: string;
+  lastError: string | null;
+} {
+  return {
+    projectId: firebaseTargetInfo.projectId,
+    databaseId: firebaseTargetInfo.databaseId,
+    lastError: lastStoreSyncError,
+  };
+}
+
 const cleanData = (data: Record<string, any> | object): Record<string, unknown> => {
   const result: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
@@ -436,7 +450,9 @@ export async function createStore(data: {
   try {
     await setDoc(doc(db, 'stores', newId), toFirestoreStorePayload(newStore));
     syncedToFirestore = true;
+    lastStoreSyncError = null;
   } catch (err) {
+    lastStoreSyncError = err instanceof Error ? err.message : String(err);
     console.warn('Failed to create store in Firestore (saved locally with pendingSync):', err);
   }
 
@@ -520,12 +536,16 @@ export async function updateStore(
       merge: true,
     });
     syncedToFirestore = true;
+    lastStoreSyncError = null;
   } catch (err) {
+    lastStoreSyncError = err instanceof Error ? err.message : String(err);
     console.warn('Failed to setDoc store update in Firestore:', err);
     try {
       await updateDoc(doc(db, 'stores', id), cleanData(finalUpdates));
       syncedToFirestore = true;
+      lastStoreSyncError = null;
     } catch (err2) {
+      lastStoreSyncError = err2 instanceof Error ? err2.message : String(err2);
       console.warn('Fallback updateDoc store failed:', err2);
     }
   }
