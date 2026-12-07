@@ -26,9 +26,15 @@ import firebaseConfig from '../../firebase-applet-config.json';
 // Initialize Firebase
 export const app = !getApps().length ? initializeApp(firebaseConfig) : getApps()[0];
 
-// Export Firestore with explicit database ID if defined, or default database
-export const db = (firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)')
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+// Export Firestore with explicit database ID if defined for its project, or default database
+const dbId = firebaseConfig.firestoreDatabaseId;
+const shouldUseExplicitDbId =
+  Boolean(dbId) &&
+  dbId !== '(default)' &&
+  (!dbId.startsWith('ai-studio-') || firebaseConfig.projectId === 'coastal-plate-llxdt');
+
+export const db = shouldUseExplicitDbId
+  ? getFirestore(app, dbId)
   : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
