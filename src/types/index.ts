@@ -59,6 +59,7 @@ export interface Invoice {
   entryDate: string; // YYYY-MM-DD - Data de entrada / compra
   dueDate: string; // YYYY-MM-DD - Data de vencimento
   amount: number; // Valor R$
+  paidAmount?: number; // Valor efetivamente pago, incluindo juros
   barcode: string; // Código de barras / Linha digitável
   status: InvoiceStatus; // a_pagar | pago | vencido
   paidAt?: string; // Data em que foi paga

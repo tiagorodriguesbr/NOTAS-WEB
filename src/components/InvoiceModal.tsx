@@ -47,6 +47,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [entryDate, setEntryDate] = useState(getTodayISODate());
   const [dueDate, setDueDate] = useState('');
   const [amountStr, setAmountStr] = useState('');
+  const [paidAmountStr, setPaidAmountStr] = useState('');
   const [barcode, setBarcode] = useState('');
   const [status, setStatus] = useState<InvoiceStatus>('a_pagar');
   const [paidAt, setPaidAt] = useState('');
@@ -63,6 +64,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       setEntryDate(invoiceToEdit.entryDate || getTodayISODate());
       setDueDate(invoiceToEdit.dueDate || '');
       setAmountStr(invoiceToEdit.amount ? String(invoiceToEdit.amount) : '');
+      setPaidAmountStr(invoiceToEdit.paidAmount !== undefined ? String(invoiceToEdit.paidAmount) : '');
       setBarcode(invoiceToEdit.barcode || '');
       setStatus(invoiceToEdit.status || 'a_pagar');
       setPaidAt(invoiceToEdit.paidAt || '');
@@ -75,6 +77,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       setEntryDate(getTodayISODate());
       setDueDate('');
       setAmountStr('');
+      setPaidAmountStr('');
       setBarcode('');
       setStatus('a_pagar');
       setPaidAt('');
@@ -140,6 +143,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       return;
     }
 
+    const numPaidAmount = paidAmountStr.trim() ? parseFloat(paidAmountStr.replace(',', '.')) : undefined;
+    if (numPaidAmount !== undefined && (isNaN(numPaidAmount) || numPaidAmount < 0)) {
+      alert('Informe um valor pago/juros válido.');
+      return;
+    }
+
     if (!barcode.trim()) {
       alert('Informe ou escaneie o código de barras / boleto de pagamento.');
       return;
@@ -162,6 +171,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         entryDate,
         dueDate,
         amount: numAmount,
+        paidAmount: numPaidAmount,
         barcode: normalizeBarcode(barcode),
         status,
         notes: notes.trim(),
@@ -440,7 +450,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           </div>
 
           {/* Dates & Amount */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5 text-blue-600" />
@@ -485,6 +495,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 required
               />
               <span className="text-[10px] text-slate-500">Ex: 1250.00 ou 1250,00</span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
+                <DollarSign className="w-3.5 h-3.5 text-emerald-700" />
+                Valor Pago/Juros (R$)
+              </label>
+              <input
+                type="text"
+                value={paidAmountStr}
+                onChange={(e) => setPaidAmountStr(e.target.value)}
+                placeholder="Opcional"
+                className="w-full px-3 py-2 text-sm font-semibold text-slate-900 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+              />
+              <span className="text-[10px] text-slate-500">Valor liquidado, incluindo juros</span>
             </div>
           </div>
 
