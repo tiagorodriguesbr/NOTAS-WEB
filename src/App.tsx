@@ -832,12 +832,20 @@ export default function App() {
             <div className="hidden md:flex items-center gap-1.5 text-[11px] text-slate-300 bg-slate-800/80 px-2.5 py-1.5 rounded-md border border-slate-700">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  firebaseConnected
+                  firebaseConnected === true
                     ? 'bg-emerald-400 shadow-xs shadow-emerald-400/50'
-                    : 'bg-emerald-400 shadow-xs'
+                    : firebaseConnected === false
+                    ? 'bg-amber-400 shadow-xs shadow-amber-400/50'
+                    : 'bg-slate-400 animate-pulse'
                 }`}
               ></span>
-              <span>Firebase Conectado</span>
+              <span>
+                {firebaseConnected === true
+                  ? 'Firebase Conectado'
+                  : firebaseConnected === false
+                  ? 'Modo Local (Sem Sync)'
+                  : 'Conectando Firebase...'}
+              </span>
             </div>
 
             {/* SYSTEM USER AUTHENTICATION BADGE & ACTIONS */}
@@ -1147,7 +1155,6 @@ export default function App() {
         onClose={() => setIsLoginModalOpen(false)}
         onLogin={handleSystemLogin}
         onGoogleLogin={handleGoogleSignIn}
-        availableUsers={systemUsers}
       />
 
       {/* User Management Modal (Admin can create Gerentes and Dono, set passwords and assigned stores) */}
